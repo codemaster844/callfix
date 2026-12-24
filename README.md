@@ -47,13 +47,13 @@ Call it again as: get_weather(city: str, days: int = 3)
 
 `run_tools` takes the model's whole answer. It returns the model's own message and the results, in the form and order that provider expects:
 
-| Provider | Call | Then |
+| Provider | `response` comes from | Add the new messages to |
 | --- | --- | --- |
-| OpenAI, and services that copy it | `client.chat.completions.create(...)` | `messages += run_tools(response, tools)` |
-| OpenAI Responses | `client.responses.create(...)` | `input += run_tools(response, tools)` |
-| Anthropic | `client.messages.create(...)` | `messages += run_tools(response, tools)` |
-| Gemini | `client.models.generate_content(...)` | `contents += run_tools(response, tools)` |
-| Ollama | `ollama.chat(...)` | `messages += run_tools(response, tools)` |
+| OpenAI, and services that copy it | `client.chat.completions.create` | `messages` |
+| OpenAI Responses | `client.responses.create` | `input` |
+| Anthropic | `client.messages.create` | `messages` |
+| Gemini | `client.models.generate_content` | `contents` |
+| Ollama | `ollama.chat` | `messages` |
 
 For async functions, use `await run_tools_async(response, tools)`. The tools of one answer then run at the same time.
 
