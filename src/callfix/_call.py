@@ -1,0 +1,324 @@
+"""Take one tool call in any provider's shape, check it, run it, and shape the reply."""
+
+from __future__ import annotations
+
+import dataclasses
+import difflib
+import inspect
+import json
+import logging
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any, NamedTuple
+
+from ._json import CutOff, Unreadable, read
+from ._names import LONGEST, plain
+from ._types import Field, Misfit, fit, fit_fields, hints_of, spell
+
+log = logging.getLogger("callfix")
+
+Tools = Mapping[str, Callable[..., Any]] | Iterable[Callable[..., Any]]
+
+
+class Reply(dict[str, Any]):
+    """The message to send back to the model. It is a plain dict, with a few extras for you.
+
+    ok: whether the tool ran and gave a result.
+    value: what the tool returned.
+    text: what the model is told.
+    fixes: what was repaired before the tool ran, in plain words.
+    error: the exception the tool raised, if it did.
+    """
+
+    ok: bool
+    value: Any
+    text: str
+    fixes: list[str]
+    error: Exception | None
+
+
+@dataclasses.dataclass
+class Checked:
+    """A call that was checked, but not run."""
+
+    name: str
+    args: dict[str, Any]
+    function: Callable[..., Any] | None
+    fixes: list[str]
+    problem: str | None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
+
+    def run(self) -> Any:
+        """Call the function with the checked arguments. The problem is raised as a ValueError if there is one."""
+        if self.function is None or self.problem is not None:
+            raise ValueError(self.problem)
+        args = dict(self.args)
+        first = [args.pop(n) for n in _positional(self.function) if n in args]
+        return self.function(*first, **args)
+
+
+class _Call(NamedTuple):
+    name: str
+    args: Any
+    shape: Callable[[str, bool], dict[str, Any]]
+
+
+def run_tool(call: Any, tools: Tools) -> Reply:
+    """Run the tool a model asked for, and return the message to send back to it.
+
+    call: one tool call, as OpenAI, Anthropic, Gemini or Ollama gives it, or a dict with "name" and "arguments".
+    tools: your functions, as a list or as a dict of name to function.
+
+    Small mistakes in the call are repaired when there is only one way to read them. If the call
+    can't be repaired, nothing runs and the message tells the model what to change. If the tool
+    raises an exception, the message says so. Either way your program carries on.
+    """
+    opened, checked = _open(call), fix(call, tools)
+    if checked.function is not None and inspect.iscoroutinefunction(checked.function):
+        raise TypeError(f"{checked.name} is an async function. Use: await run_tool_async(call, tools)")
+    if not checked.ok:
+        return _reply(opened, checked)
+    try:
+        value = checked.run()
+        text = _as_text(value)
+    except Exception as error:
+        return _reply(opened, checked, error=error)
+    return _reply(opened, checked, value, text)
+
+
+async def run_tool_async(call: Any, tools: Tools) -> Reply:
+    """The same as run_tool, for async functions. Ordinary functions work too."""
+    opened, checked = _open(call), fix(call, tools)
+    if not checked.ok:
+        return _reply(opened, checked)
+    try:
+        value = checked.run()
+        if inspect.isawaitable(value):
+            value = await value
+        text = _as_text(value)
+    except Exception as error:
+        return _reply(opened, checked, error=error)
+    return _reply(opened, checked, value, text)
+
+
+def fix(call: Any, tools: Tools) -> Checked:
+    """Check and repair a call without running it, for example to show it to a person first."""
+    opened, by_name = _open(call), _by_name(tools)
+    fixes: list[str] = []
+    name = _find(opened.name, by_name)
+    if name is None:
+        return Checked(str(opened.name)[:LONGEST], {}, None, fixes, _no_such_tool(opened.name, by_name))
+    if name != opened.name:
+        fixes.append(f"read the tool name {opened.name!r} as {name!r}")
+    function = by_name[name]
+    fields, extra = _fields(function)
+    try:
+        args = fit_fields(_read_args(opened.args, fields, fixes), fields, "", fixes, extra)
+    except Misfit as misfit:
+        lines = "\n".join(f"- {p}" for p in misfit.problems)
+        usage = f"{name}({', '.join(_usage(f) for f in fields)}{', ...' if extra else ''})"
+        problem = f"{name} was not run, because the call has a problem:\n{lines}\nCall it again as: {usage}"
+        return Checked(name, {}, function, [], problem)
+    for line in fixes:
+        log.info("%s: %s", name, line)
+    return Checked(name, args, function, fixes, None)
+
+
+def _by_name(tools: Tools) -> dict[str, Callable[..., Any]]:
+    if isinstance(tools, Mapping):
+        return dict(tools)
+    if callable(tools):
+        tools = [tools]
+    result: dict[str, Callable[..., Any]] = {}
+    for tool in tools:
+        name = getattr(tool, "__name__", None) or getattr(tool, "name", None)
+        if not callable(tool) or not isinstance(name, str):
+            raise TypeError(f"tools should be your functions, such as [get_weather], but one of them is {tool!r}")
+        if name in result:
+            raise ValueError(f"two tools are called {name!r}")
+        result[name] = tool
+    return result
+
+
+def _find(name: Any, by_name: dict[str, Any]) -> str | None:
+    """Only case, separators and a prefix such as functions. may differ. A near miss could be a different tool."""
+    if not isinstance(name, str) or len(name) > LONGEST:
+        return None
+    if name in by_name:
+        return name
+    for wanted in (name, name.rpartition(".")[2], name.rpartition(":")[2]):
+        found = [n for n in by_name if plain(n) == plain(wanted)]
+        if len(found) == 1 and plain(wanted):
+            return found[0]
+    return None
+
+
+def _no_such_tool(name: Any, by_name: dict[str, Any]) -> str:
+    name = str(name)[:LONGEST]
+    close = difflib.get_close_matches(name, by_name, n=1)
+    guess = f" Did you mean {close[0]}?" if close else ""
+    names = list(by_name)
+    listed = ", ".join(names[:50]) + (", ..." if len(names) > 50 else "")
+    return f"There is no tool called {name!r}, so nothing was run.{guess} The tools are: {listed or 'none'}."
+
+
+def _fields(function: Callable[..., Any]) -> tuple[list[Field], bool]:
+    try:
+        parameters = inspect.signature(function).parameters.values()
+    except (ValueError, TypeError):  # Some built-in functions don't say what they take.
+        return [], True
+    hints = hints_of(function)
+    fields = [
+        Field(p.name, hints.get(p.name, p.annotation), p.default is p.empty, p.default)
+        for p in parameters
+        if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+    ]
+    return fields, any(p.kind is p.VAR_KEYWORD for p in parameters)
+
+
+def _positional(function: Callable[..., Any]) -> list[str]:
+    try:
+        parameters = inspect.signature(function).parameters.values()
+    except (ValueError, TypeError):
+        return []
+    return [p.name for p in parameters if p.kind is p.POSITIONAL_ONLY]
+
+
+def _usage(field: Field) -> str:
+    kind = spell(field.hint)
+    typed = field.name if kind == "Any" else f"{field.name}: {kind}"
+    if field.required:
+        return typed
+    return f"{typed} = {field.default!r}" if isinstance(field.default, (str, int, float, type(None))) else f"{typed} = ..."
+
+
+def _read_args(args: Any, fields: list[Field], notes: list[str]) -> dict[str, Any]:
+    if args is None or (isinstance(args, str) and not args.strip()):
+        return {}
+    first = args
+    # Twice, for arguments that were turned into JSON two times.
+    for _ in range(2):
+        if not isinstance(args, str):
+            break
+        try:
+            args, repaired = read(args)
+        except CutOff as problem:
+            raise Misfit(
+                f"the arguments were cut off, because {problem}: ...{args[-40:]!r}. "
+                "Send the whole call again. If it is long, do the work in smaller parts"
+            ) from None
+        except Unreadable as problem:
+            # Bare text, such as print("hi") for a tool that takes one piece of code, isn't meant as JSON.
+            if (args is not first or _is_one_text(fields)) and args.strip()[:1] not in ("{", "[", '"', "'", "`"):
+                break
+            raise Misfit(f"the arguments aren't valid JSON: {problem}") from None
+        if repaired:
+            notes.append("repaired the JSON of the arguments")
+    if isinstance(args, Mapping):
+        return dict(args)
+    needed = [f for f in fields if f.required] or fields
+    if len(needed) == 1 and args is not None:
+        tried: list[str] = []
+        try:
+            fit(args, needed[0].hint, needed[0].name, tried)
+        except Misfit:
+            tried = ["it doesn't fit"]
+        if not tried:
+            notes.append(f"used the whole input as {needed[0].name}")
+            return {needed[0].name: args}
+    raise Misfit("the arguments should be a JSON object, such as {...}")
+
+
+def _is_one_text(fields: list[Field]) -> bool:
+    return len(fields) == 1 and fields[0].hint is str
+
+
+def _get(thing: Any, name: str) -> Any:
+    return thing.get(name) if isinstance(thing, Mapping) else getattr(thing, name, None)
+
+
+def _open(call: Any) -> _Call:
+    kind, id = _get(call, "type"), _get(call, "id")
+    if (inner := _get(call, "function_call")) is not None:  # A part of a Gemini answer.
+        return _open(inner)
+    function = _get(call, "function")
+    if function is not None and _get(function, "name") is not None:
+        name, args = _get(function, "name"), _get(function, "arguments")
+        if id is None:  # Ollama
+            return _Call(name, args, lambda text, ok: {"role": "tool", "tool_name": name, "content": text})
+        return _Call(name, args, lambda text, ok: {"role": "tool", "tool_call_id": id, "content": text})
+    name = _get(call, "name")
+    if kind == "tool_use":  # Anthropic
+        result = {"type": "tool_result", "tool_use_id": id}
+        return _Call(name, _get(call, "input"), lambda text, ok: {**result, "content": text, **({} if ok else {"is_error": True})})
+    if kind == "function_call" and (call_id := _get(call, "call_id")) is not None:  # OpenAI, the Responses API
+        output = {"type": "function_call_output", "call_id": call_id}
+        return _Call(name, _get(call, "arguments"), lambda text, ok: {**output, "output": text})
+    if kind == "function_call" and id is not None:  # Gemini, the Interactions API
+        output = {"type": "function_result", "call_id": id, "name": name}
+        return _Call(name, _get(call, "arguments"), lambda text, ok: {**output, "result": text, **({} if ok else {"is_error": True})})
+    if isinstance(name, str):
+        given = [a for a in ("arguments", "args", "parameters", "input") if _get(call, a) is not None]
+        args = _get(call, given[0]) if given else None
+        if isinstance(call, Mapping):
+            back = {"role": "tool", "tool_call_id": id} if id is not None else {"role": "tool", "tool_name": name}
+            return _Call(name, args, lambda text, ok: {**back, "content": text})
+        if hasattr(call, "args"):  # Gemini
+            back = {"name": name} if id is None else {"id": id, "name": name}
+            return _Call(
+                name, args, lambda text, ok: {"function_response": {**back, "response": {"result" if ok else "error": text}}}
+            )
+    hint = " Pass one call at a time, in a loop." if isinstance(call, (list, tuple)) else ""
+    raise TypeError(f"This isn't a tool call: {type(call).__name__}.{hint} It should have a name and arguments.")
+
+
+def _reply(opened: _Call, checked: Checked, value: Any = None, text: str = "", error: Exception | None = None) -> Reply:
+    ok = checked.ok and error is None
+    if checked.problem is not None:
+        text = checked.problem
+    elif error is not None:
+        text = f"{checked.name} failed with {type(error).__name__}: {_message(error)}"
+    text = text.encode("utf-8", "replace").decode("utf-8")  # Half a character would break the next request.
+    reply = Reply(opened.shape(text, ok))
+    if ok and "tool_use_id" in reply and _is_content(value):
+        reply["content"] = value
+    reply.ok, reply.value, reply.text, reply.fixes, reply.error = ok, value, text, checked.fixes, error
+    return reply
+
+
+def _message(error: Exception) -> str:
+    try:
+        return str(error)
+    except Exception:
+        return "(it has no readable message)"
+
+
+def _is_content(value: Any) -> bool:
+    """Whether it is a list of Anthropic content blocks, such as an image, which can be sent as it is."""
+    kinds = {"text", "image", "document", "search_result"}
+    return isinstance(value, list) and bool(value) and all(isinstance(v, dict) and v.get("type") in kinds for v in value)
+
+
+def _as_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "Done. There was no output."
+    try:
+        return json.dumps(value, default=_plain_form, ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        return str(value)
+
+
+def _plain_form(value: Any) -> Any:
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)
+    return str(value)
+
+
