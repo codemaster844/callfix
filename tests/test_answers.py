@@ -210,6 +210,21 @@ def test_gemini():
     assert run_tools(gemini([{"text": "Hi"}]), TOOLS) == []
 
 
+def test_gemini_as_plain_dicts():
+    part = {"functionCall": {"id": "f1", "name": "write", "args": {"path": "a"}}}
+    answer = {"content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}
+    expected = {"function_response": {"id": "f1", "name": "write", "response": {"result": "wrote a"}}}
+    assert run_tools({"candidates": [answer]}, TOOLS) == [answer["content"], {"role": "user", "parts": [expected]}]
+    assert not run_tools({"candidates": [{**answer, "finishReason": "MAX_TOKENS"}]}, TOOLS)[1]["parts"][0].ok
+    call = {"function_call": {"name": "add", "args": {"a": 1, "b": 2}}}
+    assert run_tools(gemini([call]).model_dump(), TOOLS)[1]["parts"] == [{"function_response": {"name": "add", "response": {"result": "3"}}}]
+
+
+def test_a_call_without_a_name():
+    response = {"choices": [{"message": {"tool_calls": [{"id": "c", "type": "function", "function": {"name": None, "arguments": "{}"}}]}}]}
+    assert "no tool called" in run_tools(response, TOOLS)[1]["content"]
+
+
 @pytest.mark.parametrize("parts", [None, [], [{"text": ""}]])
 def test_gemini_call_that_gemini_could_not_read(parts):
     new = run_tools(gemini(parts, "MALFORMED_FUNCTION_CALL"), TOOLS)

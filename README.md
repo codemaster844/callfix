@@ -73,7 +73,7 @@ It uses your type hints, so add them: `def get_weather(city: str, days: int = 3)
 
 ## What it won't do
 
-- **Run half a call.** When a model reaches its length limit in the middle of writing a file, the call is not completed for it. Anthropic, Gemini and Ollama can hand you such a call looking whole, with half a file in it. Only the answer around it says so, which is why `run_tools` is safer than `run_tool` there.
+- **Run half a call.** When a model reaches its length limit in the middle of writing a file, the call is not completed for it. Anthropic's package can hand you such a call [looking whole](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons), with half a file in it. Only the answer around it says that it was cut off. `run_tools` reads that and `run_tool` can't, because it sees one call.
 - **Guess the tool.** `delete_user` is never run for `delete_users`. The model is asked again.
 - **Drop an argument.** If the model sends `dry_run=True` and your function has no such argument, nothing runs.
 - **Change a good call.** It arrives as it was sent.

@@ -258,12 +258,17 @@ def _get(thing: Any, name: str) -> Any:
     return thing.get(name) if isinstance(thing, Mapping) else getattr(thing, name, None)
 
 
+def has(thing: Any, name: str) -> bool:
+    return name in thing if isinstance(thing, Mapping) else hasattr(thing, name)
+
+
 def _open(call: Any) -> _Call:
     kind, id = _get(call, "type"), _get(call, "id")
-    if (inner := _get(call, "function_call")) is not None:  # A part of a Gemini answer.
-        return _open(inner)
+    # A part of a Gemini answer. Without Google's package, the name is spelled the second way.
+    if (inner := _get(call, "function_call") or _get(call, "functionCall")) is not None:
+        return _gemini(inner) if has(inner, "args") or not has(inner, "arguments") else _open(inner)
     function = _get(call, "function")
-    if function is not None and _get(function, "name") is not None:
+    if has(function, "name"):
         name, args = _get(function, "name"), _get(function, "arguments")
         if id is None:  # Ollama
             return _Call(name, args, lambda text, ok: {"role": "tool", "tool_name": name, "content": text})
@@ -284,11 +289,16 @@ def _open(call: Any) -> _Call:
         if isinstance(call, Mapping):
             back = {"role": "tool", "tool_call_id": id} if id is not None else {"role": "tool", "tool_name": name}
             return _Call(name, args, lambda text, ok: {**back, "content": text})
-        if hasattr(call, "args"):  # Gemini
-            back = {"name": name} if id is None else {"id": id, "name": name}
-            return _Call(name, args, lambda text, ok: {"function_response": {**back, "response": {"result" if ok else "error": text}}})
+        if has(call, "args"):
+            return _gemini(call)
     hint = " Pass one call at a time, in a loop." if isinstance(call, (list, tuple)) else ""
     raise TypeError(f"This isn't a tool call: {type(call).__name__}.{hint} It should have a name and arguments.")
+
+
+def _gemini(call: Any) -> _Call:
+    id, name = _get(call, "id"), _get(call, "name")
+    back = {"name": name} if id is None else {"id": id, "name": name}
+    return _Call(name, _get(call, "args"), lambda text, ok: {"function_response": {**back, "response": {"result" if ok else "error": text}}})
 
 
 def _reply(opened: _Call, checked: Checked, value: Any = None, text: str = "", error: Exception | None = None) -> Reply:

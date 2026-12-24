@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
-from ._call import Checked, Reply, Schemas, Tools, _by_name, _get, _open, _read_args, _reply, cut_off, log, run_tool, run_tool_async
+from ._call import Checked, Reply, Schemas, Tools, _by_name, _get, _open, _read_args, _reply, cut_off, has, log, run_tool, run_tool_async
 from ._names import LONGEST
 from ._text import find_calls
 from ._types import Misfit
@@ -63,7 +63,7 @@ def _refuse(call: Any) -> Reply:
 
 
 def _read(response: Any, find: Find) -> _Answer:
-    if _has(response, "choices"):  # OpenAI chat, and the many services that copy it
+    if has(response, "choices"):  # OpenAI chat, and the many services that copy it
         choice = (_get(response, "choices") or [None])[0]
         return _from_chat(_get(choice, "message"), _get(choice, "finish_reason"), find, True)
     if _get(response, "message") is not None:  # Ollama
@@ -76,13 +76,9 @@ def _read(response: Any, find: Find) -> _Answer:
         cut = _get(response, "status") == "incomplete"
         said = [_with_json(item) for item in output]
         return _Answer(calls, _last(cut, calls, output), lambda replies: [*said, *replies] if replies else [])
-    if _has(response, "candidates"):  # Gemini
+    if has(response, "candidates"):  # Gemini
         return _from_gemini((_get(response, "candidates") or [None])[0])
     raise TypeError(f"run_tools takes the whole answer from the model, not {type(response).__name__}. For a single call, use run_tool")
-
-
-def _has(thing: Any, name: str) -> bool:
-    return name in thing if isinstance(thing, Mapping) else hasattr(thing, name)
 
 
 def _last(cut: bool, calls: list[Any], items: list[Any]) -> int:
@@ -107,8 +103,8 @@ def _from_anthropic(content: list[Any], stop: Any) -> _Answer:
 def _from_gemini(candidate: Any) -> _Answer:
     content = _get(candidate, "content")
     parts = list(_get(content, "parts") or []) if content is not None else []
-    calls = [part for part in parts if _get(part, "function_call") is not None]
-    stop = _get(candidate, "finish_reason")
+    calls = [part for part in parts if (_get(part, "function_call") or _get(part, "functionCall")) is not None]
+    stop = _get(candidate, "finish_reason") or _get(candidate, "finishReason")
     stop = str(getattr(stop, "value", stop)).lower()
     if stop == "malformed_function_call" and not calls:
         # Gemini leaves out a call it can't read. Without this, the answer looks final and is empty.
@@ -119,7 +115,7 @@ def _from_gemini(candidate: Any) -> _Answer:
 
 def _from_chat(message: Any, stop: Any, find: Find, openai: bool) -> _Answer:
     asked = list(_get(message, "tool_calls") or [])
-    calls = [call for call in asked if _get(call, "function") is not None]
+    calls = [call for call in asked if has(_get(call, "function"), "name")]
     found = [] if asked else find(_get(message, "content"))
     if found:
         # Written as real calls, so that the results have something to answer, and the model sees how it is done.
