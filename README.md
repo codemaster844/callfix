@@ -1,15 +1,21 @@
 # callfix
 
-Your AI agent asks for a tool. callfix runs it, even when the request is a little wrong, and gives you the message to send back.
+Your AI agent asks for tools. callfix runs them, even when a request is a little wrong, and gives you the messages to send back.
 
 ```python
-from callfix import run_tool
+from callfix import run_tools
 
-for call in message.tool_calls:
-    messages.append(run_tool(call, [get_weather, send_email]))
+tools = [get_weather, send_email]  # your own functions
+
+for _ in range(20):  # a limit, so that a confused model can't go on forever
+    response = client.chat.completions.create(model=model, messages=messages, tools=schemas)
+    new = run_tools(response, tools)
+    if not new:
+        break  # the model asked for nothing more, so this is its answer
+    messages += new
 ```
 
-Install it with `pip install callfix`. The tools are your own Python functions. There is no account to make, and it doesn't need any other package.
+Install it with `pip install callfix`. The same line works with OpenAI, Anthropic, Gemini and Ollama. There is no account to make, and it doesn't need any other package.
 
 ## Why
 
@@ -19,7 +25,7 @@ Most agents run a tool with a line like this:
 result = TOOLS[call.function.name](**json.loads(call.function.arguments))
 ```
 
-It works until the model writes `"5"` instead of `5`, `getWeather` instead of `get_weather`, or JSON with a comma too many. Then your program crashes. With `run_tool`, it carries on:
+It works until the model writes `"5"` instead of `5`, `getWeather` instead of `get_weather`, or JSON with a comma too many. Then your program crashes. With callfix, it carries on:
 
 | The model sends | What happens |
 | --- | --- |
@@ -39,28 +45,21 @@ Call it again as: get_weather(city: str, days: int = 3)
 
 ## With your provider
 
-`run_tool` takes one tool call and returns a dict in the form that provider expects.
+`run_tools` takes the model's whole answer. It returns the model's own message and the results, in the form and order that provider expects:
 
-```python
-# OpenAI
-messages.append(message)
-for call in message.tool_calls or []:
-    messages.append(run_tool(call, tools))
+| Provider | Call | Then |
+| --- | --- | --- |
+| OpenAI, and services that copy it | `client.chat.completions.create(...)` | `messages += run_tools(response, tools)` |
+| OpenAI Responses | `client.responses.create(...)` | `input += run_tools(response, tools)` |
+| Anthropic | `client.messages.create(...)` | `messages += run_tools(response, tools)` |
+| Gemini | `client.models.generate_content(...)` | `contents += run_tools(response, tools)` |
+| Ollama | `ollama.chat(...)` | `messages += run_tools(response, tools)` |
 
-# Anthropic
-results = [run_tool(block, tools) for block in response.content if block.type == "tool_use"]
-messages.append({"role": "assistant", "content": response.content})
-messages.append({"role": "user", "content": results})
+For async functions, use `await run_tools_async(response, tools)`. The tools of one answer then run at the same time.
 
-# Ollama
-messages.append(response.message)
-for call in response.message.tool_calls or []:
-    messages.append(run_tool(call, tools))
-```
+If you stream, pass the finished message, such as Anthropic's `stream.get_final_message()`.
 
-OpenAI's Responses API and Gemini work too. For async functions, use `await run_tool_async(call, tools)`.
-
-The reply is an ordinary dict with a few extras for you: `reply.ok`, `reply.value` (what your function returned), `reply.fixes` (what was repaired, in plain words) and `reply.error` (the exception, if there was one).
+To handle each call yourself, use `run_tool(call, tools)`. It takes one call and returns one reply. A reply is an ordinary dict with a few extras for you: `reply.ok`, `reply.value` (what your function returned), `reply.fixes` (what was repaired, in plain words) and `reply.error` (the exception, if there was one).
 
 ## What it repairs
 
@@ -70,26 +69,42 @@ Only what has one sensible reading:
 - **Values:** `"5"` for a number, `"true"` for a yes or no, `"Celsius"` for `"celsius"`, one item where a list belongs, a list or object sent as text.
 - **JSON:** single quotes, extra commas, code fences, `True` and `None`, arguments wrapped in another object.
 
-It uses your type hints, so add them: `def get_weather(city: str, days: int = 3)`. Dates, paths, `Literal`, enums, dataclasses, TypedDicts and Pydantic models work. An argument without a type hint is passed on as it came.
+It uses your type hints, so add them: `def get_weather(city: str, days: int = 3)`. Dates, paths, `Literal`, enums, dataclasses, TypedDicts and Pydantic models work. If you can't add them, pass the tool descriptions that you send to the model: `run_tools(response, tools, schemas)`. An argument with neither is passed on as it came.
 
 ## What it won't do
 
-- **Run half a call.** When a model reaches its length limit in the middle of writing a file, the call is not completed for it.
+- **Run half a call.** When a model reaches its length limit in the middle of writing a file, the call is not completed for it. Anthropic, Gemini and Ollama can hand you such a call looking whole, with half a file in it. Only the answer around it says so, which is why `run_tools` is safer than `run_tool` there.
 - **Guess the tool.** `delete_user` is never run for `delete_users`. The model is asked again.
 - **Drop an argument.** If the model sends `dry_run=True` and your function has no such argument, nothing runs.
 - **Change a good call.** It arrives as it was sent.
 
 ## Small local models
 
-Small models often write the call in their answer as text, and `tool_calls` stays empty. `find_calls` picks it out:
+Small models often write the call in their answer as text, and `tool_calls` stays empty. Then your program thinks that the model is done. Turn this on to find those calls:
 
 ```python
-from callfix import find_calls
-
-calls = message.tool_calls or find_calls(message.content, tools)
+messages += run_tools(response, tools, in_text=True)
 ```
 
-It only counts a call inside a tag such as `<tool_call>`, or an answer that is nothing but calls. A call that is mentioned in a sentence is left alone.
+It only counts a call inside a tag such as `<tool_call>`, or an answer that is nothing but calls. A call that is mentioned in a sentence is left alone. `find_calls(text, tools)` does only the finding.
+
+## MCP tools
+
+The tools of an MCP server work the same way. Their descriptions take the place of type hints:
+
+```python
+def through(name):
+    async def call(**args):
+        return await client.call_tool(name, args)
+
+    return call
+
+
+found = (await client.list_tools()).tools
+tools = {tool.name: through(tool.name) for tool in found}
+
+messages += await run_tools_async(response, tools, found)
+```
 
 ## Ask before running
 
@@ -111,10 +126,11 @@ On the answers of 109 model set-ups published by the [Berkeley Function Calling 
 - 345 calls had a broken one. It repaired 63, and wrote a message for the other 282.
 - 500 calls were cut off at every possible point, 40,588 in all. It ran none of them.
 
-Big hosted models rarely break a call on questions as simple as these, so there you will mostly notice that a failing tool no longer stops your program. Repairs matter more with small models. The replies were checked against the OpenAI, Anthropic, Ollama and Google Gen AI packages, but not with live calls.
+Big hosted models rarely break a call on questions as simple as these, so there you will mostly notice that a failing tool no longer stops your program. Repairs matter more with small models. The replies were checked against the OpenAI, Anthropic, Ollama and Google Gen AI packages, and the MCP tools against a server made with the MCP package, but not with live calls to a model.
 
 ## Good to know
 
+- Only calls to your own functions are run. Other things a provider can ask for, such as a click on a screen, are left to you.
 - A repaired call is still a call the model chose. callfix doesn't check whether it is safe or sensible.
 - The text of your function's errors goes to the model. Keep secrets out of it.
 - `callfix` writes each repair to Python's `logging` at the INFO level.

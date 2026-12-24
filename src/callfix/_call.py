@@ -12,11 +12,13 @@ from typing import Any, NamedTuple
 
 from ._json import CutOff, Unreadable, read
 from ._names import LONGEST, plain
+from ._schema import fields_by_tool
 from ._types import Field, Misfit, fit, fit_fields, hints_of, spell
 
 log = logging.getLogger("callfix")
 
 Tools = Mapping[str, Callable[..., Any]] | Iterable[Callable[..., Any]]
+Schemas = Iterable[Any] | None
 
 
 class Reply(dict[str, Any]):
@@ -65,17 +67,18 @@ class _Call(NamedTuple):
     shape: Callable[[str, bool], dict[str, Any]]
 
 
-def run_tool(call: Any, tools: Tools) -> Reply:
+def run_tool(call: Any, tools: Tools, schemas: Schemas = None) -> Reply:
     """Run the tool a model asked for, and return the message to send back to it.
 
     call: one tool call, as OpenAI, Anthropic, Gemini or Ollama gives it, or a dict with "name" and "arguments".
     tools: your functions, as a list or as a dict of name to function.
+    schemas: the tool descriptions you send to the model. Only needed if your functions have no type hints.
 
     Small mistakes in the call are repaired when there is only one way to read them. If the call
     can't be repaired, nothing runs and the message tells the model what to change. If the tool
     raises an exception, the message says so. Either way your program carries on.
     """
-    opened, checked = _open(call), fix(call, tools)
+    opened, checked = _open(call), fix(call, tools, schemas)
     if checked.function is not None and inspect.iscoroutinefunction(checked.function):
         raise TypeError(f"{checked.name} is an async function. Use: await run_tool_async(call, tools)")
     if not checked.ok:
@@ -88,9 +91,9 @@ def run_tool(call: Any, tools: Tools) -> Reply:
     return _reply(opened, checked, value, text)
 
 
-async def run_tool_async(call: Any, tools: Tools) -> Reply:
+async def run_tool_async(call: Any, tools: Tools, schemas: Schemas = None) -> Reply:
     """The same as run_tool, for async functions. Ordinary functions work too."""
-    opened, checked = _open(call), fix(call, tools)
+    opened, checked = _open(call), fix(call, tools, schemas)
     if not checked.ok:
         return _reply(opened, checked)
     try:
@@ -103,7 +106,7 @@ async def run_tool_async(call: Any, tools: Tools) -> Reply:
     return _reply(opened, checked, value, text)
 
 
-def fix(call: Any, tools: Tools) -> Checked:
+def fix(call: Any, tools: Tools, schemas: Schemas = None) -> Checked:
     """Check and repair a call without running it, for example to show it to a person first."""
     opened, by_name = _open(call), _by_name(tools)
     fixes: list[str] = []
@@ -113,7 +116,9 @@ def fix(call: Any, tools: Tools) -> Checked:
     if name != opened.name:
         fixes.append(f"read the tool name {opened.name!r} as {name!r}")
     function = by_name[name]
-    fields, extra = _fields(function)
+    if _get(call, "status") == "incomplete":
+        return Checked(name, {}, function, [], cut_off(name))
+    fields, extra = _fields(function, fields_by_tool(schemas).get(name))
     try:
         args = fit_fields(_read_args(opened.args, fields, fixes), fields, "", fixes, extra)
     except Misfit as misfit:
@@ -124,6 +129,13 @@ def fix(call: Any, tools: Tools) -> Checked:
     for line in fixes:
         log.info("%s: %s", name, line)
     return Checked(name, args, function, fixes, None)
+
+
+def cut_off(name: str) -> str:
+    return (
+        f"{name} was not run, because your answer was cut off, so the call may be incomplete. "
+        "Send the whole call again. If it is long, do the work in smaller parts."
+    )
 
 
 def _by_name(tools: Tools) -> dict[str, Callable[..., Any]]:
@@ -164,18 +176,24 @@ def _no_such_tool(name: Any, by_name: dict[str, Any]) -> str:
     return f"There is no tool called {name!r}, so nothing was run.{guess} The tools are: {listed or 'none'}."
 
 
-def _fields(function: Callable[..., Any]) -> tuple[list[Field], bool]:
+def _fields(function: Callable[..., Any], described: tuple[list[Field], bool] | None = None) -> tuple[list[Field], bool]:
+    """What the function takes. A schema fills in what the function itself doesn't say."""
     try:
         parameters = inspect.signature(function).parameters.values()
     except (ValueError, TypeError):  # Some built-in functions don't say what they take.
-        return [], True
+        return described or ([], True)
     hints = hints_of(function)
     fields = [
-        Field(p.name, hints.get(p.name, p.annotation), p.default is p.empty, p.default)
-        for p in parameters
-        if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+        Field(p.name, hints.get(p.name, p.annotation), p.default is p.empty, p.default) for p in parameters if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
     ]
-    return fields, any(p.kind is p.VAR_KEYWORD for p in parameters)
+    extra = any(p.kind is p.VAR_KEYWORD for p in parameters)
+    if described is not None:
+        from_schema = {f.name: f for f in described[0]}
+        fields = [f._replace(hint=from_schema[f.name].hint) if f.hint is inspect.Parameter.empty and f.name in from_schema else f for f in fields]
+        if extra:
+            own = {f.name for f in fields}
+            return fields + [f for f in described[0] if f.name not in own], described[1]
+    return fields, extra
 
 
 def _positional(function: Callable[..., Any]) -> list[str]:
@@ -191,6 +209,8 @@ def _usage(field: Field) -> str:
     typed = field.name if kind == "Any" else f"{field.name}: {kind}"
     if field.required:
         return typed
+    if field.default is inspect.Parameter.empty:
+        return f"{typed} (optional)"
     return f"{typed} = {field.default!r}" if isinstance(field.default, (str, int, float, type(None))) else f"{typed} = ..."
 
 
@@ -206,8 +226,7 @@ def _read_args(args: Any, fields: list[Field], notes: list[str]) -> dict[str, An
             args, repaired = read(args)
         except CutOff as problem:
             raise Misfit(
-                f"the arguments were cut off, because {problem}: ...{args[-40:]!r}. "
-                "Send the whole call again. If it is long, do the work in smaller parts"
+                f"the arguments were cut off, because {problem}: ...{args[-40:]!r}. Send the whole call again. If it is long, do the work in smaller parts"
             ) from None
         except Unreadable as problem:
             # Bare text, such as print("hi") for a tool that takes one piece of code, isn't meant as JSON.
@@ -267,15 +286,13 @@ def _open(call: Any) -> _Call:
             return _Call(name, args, lambda text, ok: {**back, "content": text})
         if hasattr(call, "args"):  # Gemini
             back = {"name": name} if id is None else {"id": id, "name": name}
-            return _Call(
-                name, args, lambda text, ok: {"function_response": {**back, "response": {"result" if ok else "error": text}}}
-            )
+            return _Call(name, args, lambda text, ok: {"function_response": {**back, "response": {"result" if ok else "error": text}}})
     hint = " Pass one call at a time, in a loop." if isinstance(call, (list, tuple)) else ""
     raise TypeError(f"This isn't a tool call: {type(call).__name__}.{hint} It should have a name and arguments.")
 
 
 def _reply(opened: _Call, checked: Checked, value: Any = None, text: str = "", error: Exception | None = None) -> Reply:
-    ok = checked.ok and error is None
+    ok = checked.ok and error is None and not _mcp_error(value)
     if checked.problem is not None:
         text = checked.problem
     elif error is not None:
@@ -301,9 +318,20 @@ def _is_content(value: Any) -> bool:
     return isinstance(value, list) and bool(value) and all(isinstance(v, dict) and v.get("type") in kinds for v in value)
 
 
+def _mcp_error(value: Any) -> bool | None:
+    """Whether an MCP tool says that it failed. None if this isn't the result of an MCP tool."""
+    if not isinstance(getattr(value, "content", None), list):
+        return None
+    failed = getattr(value, "is_error", getattr(value, "isError", None))
+    return failed if isinstance(failed, bool) else None
+
+
 def _as_text(value: Any) -> str:
     if isinstance(value, str):
         return value
+    if _mcp_error(value) is not None:
+        blocks = [_get(b, "text") if _get(b, "type") == "text" else f"({_get(b, 'type')}, not shown)" for b in value.content]
+        return "\n".join(map(str, blocks)) or _as_text(None)
     if value is None:
         return "Done. There was no output."
     try:
@@ -320,5 +348,3 @@ def _plain_form(value: Any) -> Any:
     if isinstance(value, (set, frozenset)):
         return sorted(value, key=str)
     return str(value)
-
-

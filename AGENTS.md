@@ -2,20 +2,25 @@
 
 Use it when a Python program runs tools for an AI model: any loop that reads `tool_calls` or `tool_use` blocks and calls Python functions.
 
-Replace the lines that parse the arguments, call the function, catch errors and build the reply with one call:
+Replace the lines that read the calls, parse the arguments, call the functions, catch errors and build the messages with one call:
 
 ```python
-from callfix import run_tool
+from callfix import run_tools
 
-reply = run_tool(call, tools)
+new = run_tools(response, tools)
+if not new:
+    ...  # the model asked for no tool, so response is its final answer
+messages += new
 ```
 
-- `call` is one tool call exactly as the provider's package gives it: an item of `message.tool_calls` (OpenAI, Ollama), a `tool_use` block (Anthropic), a `function_call` item (OpenAI Responses) or part (Gemini). Don't parse its arguments first.
+- `response` is the whole answer as the provider's package gives it: OpenAI chat or Responses, Anthropic, Gemini `generate_content`, or Ollama. Not a stream: pass the finished message.
 - `tools` is a list of the functions, or a dict of name to function. The names must match the ones in the schemas sent to the model.
-- `reply` is the finished message or block for that provider, as a dict. OpenAI and Ollama: append it to `messages`. Anthropic: collect one per `tool_use` block and send the list as the `content` of one user message. Don't build the reply by hand, and don't wrap the call in try/except.
-- It never raises because of what the model sent or what the tool did. Look at `reply.ok`, `reply.value`, `reply.error` and `reply.fixes` if the program needs them.
-- Give every tool type hints. Repairs and messages come from them.
-- Async tools: `await run_tool_async(call, tools)`.
+- `new` already holds the model's own message, followed by the results. Don't append the model's message yourself, or it is there twice. For OpenAI Responses, add `new` to the `input` list. For Gemini, add it to `contents`. When `new` is empty, nothing was added, so append the final answer yourself if the conversation goes on.
+- Keep the program's limit on the number of rounds, or add one.
+- It never raises because of what the model sent or what a tool did. Don't wrap it in try/except.
+- Give every tool type hints. Repairs and messages come from them. If a tool has none, pass the schemas too: `run_tools(response, tools, schemas)`. MCP tools: pass what `list_tools()` gave as `schemas`.
+- Async tools: `await run_tools_async(response, tools)`.
+- Small local models that write calls as text: `run_tools(response, tools, in_text=True)`.
+- If the program needs to look at each call, use `reply = run_tool(call, tools)` for one item of `message.tool_calls`, one `tool_use` block, one `function_call` item or one Gemini part. `reply` is the finished message or block, with `reply.ok`, `reply.value`, `reply.error` and `reply.fixes`. For Anthropic, send all the replies of one answer in one user message.
 - To ask a person first: `checked = fix(call, tools)`, then `checked.ok`, `checked.name`, `checked.args`, `checked.problem`, `checked.run()`.
-- Small local models that write calls as text: `calls = message.tool_calls or find_calls(message.content, tools)`.
 - It doesn't make the tool schemas and doesn't call the model. Leave that code as it is.

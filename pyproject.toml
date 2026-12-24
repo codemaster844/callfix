@@ -45,6 +45,7 @@ dev = [
     "hypothesis>=6.178.0",
     "mypy>=2.5.0",
     "pydantic>=2.14.4",
+    "mcp>=2.4.1",
 ]
 
 [tool.hatch.build.targets.wheel]

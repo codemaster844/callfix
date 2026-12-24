@@ -4,8 +4,9 @@
 
 First release, an early version: names and messages may still change.
 
-- `run_tool` runs the tool a model asked for and returns the reply for OpenAI, Anthropic, Gemini or Ollama. `run_tool_async` does the same for async functions.
+- `run_tools` takes the whole answer of OpenAI, Anthropic, Gemini or Ollama, runs the tools it asks for, and returns the messages to add. `run_tool` does it for a single call. `run_tools_async` and `run_tool_async` are for async functions.
 - Repairs names, values and JSON when there is one way to read them, and otherwise tells the model what to change.
-- Never runs a call that was cut off.
+- Never runs a call that was cut off, also when the provider hands it over looking whole.
+- Takes tool descriptions (JSON schemas) for functions without type hints, and works with MCP tools.
 - `fix` checks a call without running it.
 - `find_calls` finds calls that a small model wrote as text.

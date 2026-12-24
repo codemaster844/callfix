@@ -45,6 +45,13 @@ class Field(NamedTuple):
     default: Any = None
 
 
+class Shape(type):
+    """A dict with known fields, made from a JSON schema."""
+
+    fields: list[Field]
+    extra: bool
+
+
 def show(value: Any, limit: int = 60) -> str:
     try:
         text = repr(value)
@@ -104,15 +111,15 @@ def hints_of(thing: Any) -> dict[str, Any]:
 
 
 def fields_of(kind: Any) -> list[Field] | None:
-    """The fields of a TypedDict, dataclass or Pydantic model, or None for anything else."""
+    """The fields of a TypedDict, dataclass, Pydantic model or JSON schema, or None for anything else."""
+    if isinstance(kind, Shape):
+        return kind.fields
     if typing.is_typeddict(kind):
         return [Field(n, h, n in kind.__required_keys__) for n, h in hints_of(kind).items()]
     if dataclasses.is_dataclass(kind):
         hints, missing = hints_of(kind), dataclasses.MISSING
         return [
-            Field(f.name, hints.get(f.name, Any), f.default is missing and f.default_factory is missing, f.default)
-            for f in dataclasses.fields(kind)
-            if f.init
+            Field(f.name, hints.get(f.name, Any), f.default is missing and f.default_factory is missing, f.default) for f in dataclasses.fields(kind) if f.init
         ]
     if isinstance(kind, type) and isinstance(model := getattr(kind, "model_fields", None), dict):
         return [Field(f.alias or n, f.annotation, f.is_required(), f.default) for n, f in model.items()]
@@ -339,7 +346,8 @@ def _only_item(value: Any, item: Any, pair: bool, at: str) -> Any:
 
 
 def _fit_dict(value: Any, kind: Any, args: tuple[Any, ...], fields: list[Field] | None, at: str, notes: list[str]) -> Any:
-    if fields is not None and isinstance(value, kind if not typing.is_typeddict(kind) else ()):
+    as_dict = typing.is_typeddict(kind) or isinstance(kind, Shape)
+    if fields is not None and not as_dict and isinstance(value, kind):
         return value
     if isinstance(value, str) and value.strip().startswith("{"):
         try:
@@ -356,9 +364,9 @@ def _fit_dict(value: Any, kind: Any, args: tuple[Any, ...], fields: list[Field] 
         same = all(k in value and value[k] is v for k, v in fitted.items())
         return value if same else fitted
     config = getattr(kind, "model_config", None)
-    extra = isinstance(config, dict) and config.get("extra") == "allow"
+    extra = kind.extra if isinstance(kind, Shape) else isinstance(config, dict) and config.get("extra") == "allow"
     fitted = fit_fields(value, fields, f"{at}.", notes, extra)
-    if typing.is_typeddict(kind):
+    if as_dict:
         return value if fitted.keys() == value.keys() and all(value[k] is v for k, v in fitted.items()) else fitted
     try:
         return kind.model_validate(fitted) if hasattr(kind, "model_validate") else kind(**fitted)

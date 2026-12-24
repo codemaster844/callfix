@@ -331,7 +331,8 @@ def test_unknown_types_and_missing_hints_are_left_alone():
 
 def test_functions_of_every_shape():
     def catch_all(**kwargs): ...
-    def first(a, /, b: int): return (a, b)
+    def first(a, /, b: int):
+        return (a, b)
 
     assert args_of(catch_all, {"arguments": 1, "x": None}) == {"arguments": 1, "x": None}
     assert run_tool({"name": "first", "arguments": {"a": 1, "b": "2"}}, [first]).value == (1, 2)
@@ -545,7 +546,9 @@ def test_mistakes_in_your_own_code_are_raised():
 
 anything = st.recursive(
     st.none() | st.booleans() | st.integers() | st.floats() | st.text(),
-    lambda inner: st.lists(inner, max_size=4) | st.dictionaries(st.text(max_size=8) | st.sampled_from(["a", "b", "arguments", "properties"]), inner, max_size=4),
+    lambda inner: (
+        st.lists(inner, max_size=4) | st.dictionaries(st.text(max_size=8) | st.sampled_from(["a", "b", "arguments", "properties"]), inner, max_size=4)
+    ),
     max_leaves=12,
 )
 

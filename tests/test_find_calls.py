@@ -3,8 +3,12 @@ import pytest
 from callfix import find_calls, run_tool
 
 
-def get_weather(city: str, days: int = 3): return f"{city} {days}"
-def now(): return "noon"
+def get_weather(city: str, days: int = 3):
+    return f"{city} {days}"
+
+
+def now():
+    return "noon"
 
 
 TOOLS = [get_weather, now]
