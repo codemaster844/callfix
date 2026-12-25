@@ -510,6 +510,9 @@ def test_ctrl_c_still_stops_the_program():
         ({"a": "é"}, '{"a": "é"}'),
         ([Point(1, 2)], '[{"x": 1, "y": 2}]'),
         ({"when": datetime.date(2026, 12, 24)}, '{"when": "2026-12-24"}'),
+        (datetime.date(2026, 12, 24), "2026-12-24"),
+        (pathlib.PurePosixPath("a/b.txt"), "a/b.txt"),
+        (True, "true"),
         ({2, 1}, "[1, 2]"),
         ({(1, 2): 3}, "{(1, 2): 3}"),
     ],
@@ -547,6 +550,8 @@ def test_async_tools():
     assert asyncio.run(run("fail", {})).text == "fail failed with ValueError: no"
     assert asyncio.run(run("get_weather", {"city": "Paris"})).ok
     assert not asyncio.run(run("double", {})).ok
+    with pytest.raises(TypeError, match="run_tool_async"):
+        run_tool({"name": "f", "arguments": {}}, {"f": lambda: fail()})
     with pytest.raises(TypeError, match="run_tool_async"):
         run_tool({"name": "double", "arguments": {"n": 1}}, tools)
 
@@ -624,3 +629,14 @@ def test_a_valid_call_is_never_changed(args):
     for sent in (args, json.dumps(args)):
         checked = ask(everything, sent)
         assert checked.args == args and checked.fixes == []
+
+
+def test_a_tool_that_yields():
+    def count(to: int):
+        yield from range(to)
+        if to > 2:
+            raise ValueError("too far")
+
+    reply = run_tool({"name": "count", "arguments": {"to": "2"}}, [count])
+    assert reply.value == [0, 1] and reply.text == "[0, 1]"
+    assert run_tool({"name": "count", "arguments": {"to": 3}}, [count]).text == "count failed with ValueError: too far"

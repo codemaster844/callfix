@@ -93,10 +93,15 @@ def run_tool(call: Any, tools: Tools, schemas: Schemas = None) -> Reply:
     if not checked.ok:
         return _reply(opened, checked)
     try:
-        value = checked.run()
-        text = _as_text(value)
+        value = _whole(checked.run())
+        waits = inspect.isawaitable(value)
+        text = "" if waits else _as_text(value)
     except Exception as error:
         return _reply(opened, checked, error=error)
+    if waits:
+        if inspect.iscoroutine(value):
+            value.close()
+        raise TypeError(f"{checked.name} is an async function. Use: await run_tool_async(call, tools)")
     return _reply(opened, checked, value, text)
 
 
@@ -109,6 +114,7 @@ async def run_tool_async(call: Any, tools: Tools, schemas: Schemas = None) -> Re
         value = checked.run()
         if inspect.isawaitable(value):
             value = await value
+        value = _whole(value)
         text = _as_text(value)
     except Exception as error:
         return _reply(opened, checked, error=error)
@@ -374,6 +380,11 @@ def _mcp_error(value: Any) -> bool | None:
     return failed if isinstance(failed, bool) else None
 
 
+def _whole(value: Any) -> Any:
+    """A list of everything that a function gives with yield."""
+    return list(value) if inspect.isgenerator(value) else value
+
+
 def _as_text(value: Any) -> str:
     if isinstance(value, str):
         return value
@@ -382,6 +393,8 @@ def _as_text(value: Any) -> str:
         return "\n".join(map(str, blocks)) or _as_text(None)
     if value is None:
         return "Done. There was no output."
+    if not isinstance(value, (dict, list, tuple, int, float)) and isinstance(value := _plain_form(value), str):
+        return value  # Without the quotes that JSON would put around it.
     try:
         return json.dumps(value, default=_plain_form, ensure_ascii=False)
     except (TypeError, ValueError, RecursionError):

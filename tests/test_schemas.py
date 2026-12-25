@@ -61,6 +61,13 @@ def test_repairs(given, expected):
     assert check(city="Paris", **given).args == {"city": "Paris", **expected}
 
 
+def test_a_description_in_all_of():
+    unit = {"type": "string", "enum": ["celsius", "fahrenheit"]}
+    parameters = {"properties": {"unit": {"allOf": [{"$ref": "#/$defs/Unit"}], "default": "celsius"}}, "$defs": {"Unit": unit}}
+    checked = fix({"name": "f", "arguments": {"unit": "Celsius"}}, {"f": lambda **args: args}, [{"name": "f", "input_schema": parameters}])
+    assert checked.args == {"unit": "celsius"}
+
+
 def test_a_good_call_is_not_changed():
     args = {"city": "5", "days": 2, "unit": "celsius", "tags": [], "at": {"lat": 1.5}, "note": "x", "size": None, "scores": {}}
     checked = check(**args)
@@ -99,7 +106,7 @@ def test_type_hints_come_first():
         {"anyOf": []},
         {"type": []},
         {"type": "surprise"},
-        {"allOf": [{"type": "string"}]},
+        {"allOf": [{"type": "string"}, {"minLength": 1}]},
         True,
         None,
     ],

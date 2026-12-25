@@ -98,6 +98,8 @@ def _hint(schema: Any, root: Mapping[str, Any], depth: int) -> Any:
     for key in ("anyOf", "oneOf", "any_of"):
         if isinstance(members := schema.get(key), list) and members:
             return Union[tuple(_hint(m, root, depth + 1) for m in members)]  # noqa: UP007
+    if isinstance(members := schema.get("allOf"), list) and len(members) == 1 and kind is None:
+        return _hint(members[0], root, depth + 1)
     if isinstance(kind, list):
         return Union[tuple(_hint({**schema, "type": k}, root, depth + 1) for k in kind)] if kind else Any  # noqa: UP007
     result = _one(schema, str(kind).lower(), root, depth)

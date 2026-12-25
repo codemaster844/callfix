@@ -23,6 +23,10 @@ ROME = {"name": "get_weather", "arguments": {"city": "Rome"}}
         ('Let me look.\n<tool_call>{"name": "get_weather", "arguments": {"city": "Paris"}}', [PARIS]),
         ('<tool_call>{"name": "get_weather", "arguments": {"city": "Paris"}}</tool_call>' * 2, [PARIS, PARIS]),
         ('<think>I could call now().</think>{"name": "get_weather", "parameters": {"city": "Paris"}}', [PARIS]),
+        # Some models leave out the opening tag. What they only draft while thinking doesn't count.
+        ('Maybe <tool_call>{"name": "now"}</tool_call>. No.</think><tool_call>{"name": "get_weather", "arguments": {"city": "Paris"}}</tool_call>', [PARIS]),
+        ('Maybe <tool_call>{"name": "now"}</tool_call>. No need.\n</think>\n\nIt is noon.', []),
+        ('{"name": "get_weather", "parameters": {"city": "Paris"}}\n</think>\n\nIt is sunny in Paris.', [PARIS]),
         ('```json\n[{"name": "get_weather", "arguments": {"city": "Paris"}}]\n```', [PARIS]),
         ('{"name": "get_weather", "parameters": {"city": "Paris"}}; {"name": "get_weather", "parameters": {"city": "Rome"}}', [PARIS, ROME]),
         ('{"type": "function", "function": {"name": "get_weather", "arguments": {"city": "Paris"}}}', [PARIS]),
@@ -147,3 +151,9 @@ def test_calls_after_a_result_that_the_model_made_up():
     assert [fix(c, [write]).args["path"] for c in find_calls(text, [write])] == ["a"]
     plain = '{"name": "write", "arguments": {"path": "a"}}\n<tool_response>\nWritten. The file is ready.'
     assert len(find_calls(plain, [write])) == 1
+
+
+def test_a_text_about_thinking_inside_a_call():
+    text = '<tool_call>{"name": "write", "arguments": {"path": "<b></think></b>"}}</tool_call>'
+    (call,) = find_calls(text, [write])
+    assert fix(call, [write]).args["path"] == "<b></think></b>"

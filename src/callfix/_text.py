@@ -13,7 +13,8 @@ from ._call import Schemas, Tools, _by_name, _fields, _find
 from ._json import Unreadable, read, read_all
 from ._schema import fields_by_tool
 
-_THINKING = re.compile(r"\s*<think(?:ing)?>.*?</think(?:ing)?>", re.DOTALL)
+_THINKING = re.compile(r"\s*(<think(?:ing)?>)?(.*?)</think(?:ing)?>", re.DOTALL)
+_OPENED, _CLOSED = re.compile(r"<(?:tool_call|function_call|toolcall|function=)"), re.compile(r"</(?:tool_call|function_call|toolcall|function)>")
 _TAG = re.compile(
     r"<(tool_call|function_call|toolcall)\b[^>]*>(.*?)(?=</?\1\b|$)|<\|(?:python_tag|tool_call_start|tool_call|tools_prefix|plugin)\|>(.*?)(?=<\||$)|\[TOOL_CALLS\](.*?)(?=\[TOOL_CALLS\]|$)",
     re.DOTALL,
@@ -39,12 +40,20 @@ def find_calls(text: str, tools: Tools, schemas: Schemas = None) -> list[dict[st
 def search(text: Any, tools: Tools, schemas: Schemas = None) -> list[dict[str, Any]]:
     if not isinstance(text, str):
         return []
-    if thinking := _THINKING.match(text):
-        text = text[thinking.end() :]
-    if (made_up := text.find("<tool_response>")) > 0:  # The model went on with results of its own, and calls based on them.
-        text = text[:made_up]
     by_name, described = _by_name(tools), fields_by_tool(schemas)
     order = {name: [f.name for f in _fields(tool, described.get(name))[0]] for name, tool in by_name.items()}
+    if thinking := _THINKING.match(text):
+        # Many models leave out the opening tag. Then make sure that the closing one isn't part of a call.
+        opened, thought = thinking.groups()
+        if opened or len(_OPENED.findall(thought)) <= len(_CLOSED.findall(thought)):
+            text = text[thinking.end() :]
+            return _search(text, order) or ([] if opened else _from_whole(thought, order))
+    return _search(text, order)
+
+
+def _search(text: str, order: Order) -> list[dict[str, Any]]:
+    if (made_up := text.find("<tool_response>")) > 0:  # The model went on with results of its own, and calls based on them.
+        text = text[:made_up]
     if calls := _one_by_one(text) or _glm(text, order) or _deepseek(text) or _json_after_name(text) or _gemma(text):
         return calls
     if tag := _TAG.search(text):
