@@ -62,6 +62,8 @@ def _chat(pieces: Sequence[Any]) -> dict[str, Any]:
         for part in delta.pop("tool_calls", None) or []:
             _add_to_call(calls, latest, as_dict(part))
         _add(message, delta)
+    for call in calls:
+        call.setdefault("type", "function")  # Some services leave it out, and refuse a conversation without it.
     if calls:
         message |= {"content": message["content"] or None, "tool_calls": calls}
     return {"choices": [{"message": message, "finish_reason": stop or _BROKE_OFF}], "usage": usage}

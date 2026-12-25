@@ -85,6 +85,7 @@ def test_the_ways_in_which_services_number_calls(deltas):
     said, *_ = run_tools(chat(*deltas), TOOLS)
     assert ran == [("a", ""), ("b", "")]
     assert len(said["tool_calls"]) == 2 and said["tool_calls"][0].get("id") in ("a", None)
+    assert all(call["type"] == "function" for call in said["tool_calls"])
 
 
 def test_what_else_a_service_adds_is_kept():
