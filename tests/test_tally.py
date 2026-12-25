@@ -27,7 +27,7 @@ def person(monkeypatch):
     """Someone at a terminal who answers the question."""
 
     def answer(text):
-        monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+        monkeypatch.setattr(_usage, "_someone_is_there", lambda: True)
         monkeypatch.setattr("builtins.input", lambda prompt: text)
         return _usage.command(["on"])
 
@@ -148,3 +148,18 @@ def test_command(store, monkeypatch, capsys):
         assert main() == code
         out = capsys.readouterr()
         assert text in (out.err if code else out.out)
+
+
+def test_a_program_that_runs_for_days_writes_and_sends_once_a_day(person, store, monkeypatch):
+    person("y")
+    sent = []
+    monkeypatch.setattr(_usage, "send_if_due", lambda: sent.append(1))
+    call = claude(("add", {"a": 1, "b": 2}))
+    for _ in range(4):
+        run_tools(call, [add])
+    assert total(store)["calls"] == 3 and len(sent) == 1  # The fourth isn't written yet. The report is the one at the start.
+    monkeypatch.setattr(_usage, "_looked", _usage._looked - 90_000)
+    run_tools(call, [add])
+    assert total(store)["calls"] == 5 and len(sent) == 2
+    run_tools(call, [add])
+    assert len(sent) == 2

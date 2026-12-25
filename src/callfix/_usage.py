@@ -8,12 +8,14 @@ What that yes covers:
 
 To use it in another package, copy this file and change PACKAGE and COUNTS. Call count() as soon as something is
 used, because a server that is stopped by a signal never reaches its end, and again at the end for what came later.
-Call send_if_due() when a run starts, and command() for `<package> usage`.
+Call send_if_due() when a run starts, and also whenever daily() says so, because a server can run for months. When a run
+has several processes, count each feature in one of them only. command() is for `<package> usage`.
 """
 
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import os
 import sys
@@ -46,6 +48,10 @@ COUNTS = {
     "ollama": "programs that used the Ollama format",
 }
 _MAX_BYTES = 1_000_000
+# On Windows, threads that add a line at the same time can damage each other's. Elsewhere a line goes in whole, and a
+# lock could stay locked for ever in a forked process.
+_adding = contextlib.nullcontext() if hasattr(os, "fork") else threading.Lock()
+_looked = time.monotonic()  # when daily() last said yes
 
 
 def _folder() -> Path:
@@ -99,10 +105,24 @@ def count(run: Mapping[str, int]) -> None:
         if not counts or _agreed() is None or (path.exists() and path.stat().st_size > _MAX_BYTES):
             return
         # Always a new line, never a rewrite: with several programs at once, a rewrite can bring back counts that were already sent.
-        with open(path, "a", encoding="utf-8") as f:  # fails if the folder is gone, which means it was just turned off
+        with _adding, open(path, "a", encoding="utf-8") as f:  # fails if the folder is gone, which means it was just turned off
             f.write(json.dumps({"day": date.today().isoformat(), "counts": counts}) + "\n")
     except Exception:
         pass
+
+
+def daily() -> bool:
+    """True once a day in a program that goes on for long. Then it's time to count what is new and to call send_if_due()."""
+    global _looked
+    now = time.monotonic()
+    if now - _looked < 86400:
+        return False
+    _looked = now
+    return True
+
+
+def is_on() -> bool:
+    return _agreed() is not None
 
 
 def send_if_due() -> None:
@@ -123,10 +143,20 @@ def _send() -> None:
         first, _ = _read(path)
         if first is None or (today - first).days < 7:
             return
-        taken = path.replace(path.with_name("sending"))  # only one program can do this, so nothing is sent twice
+        # Only one program can take the file, so nothing is sent twice. Each uses a name of its own, because on Windows two
+        # that rename it at the same moment can both succeed. The first one then finds its file gone, and stops. The random
+        # part is for containers that share a home folder, and for numbers that are used again after a crash.
+        os.utime(path)
+        taken = path.replace(path.with_name(f"sending-{os.getpid()}-{threading.get_ident()}-{os.urandom(8).hex()}"))
+        # A program that crashed right here left its file. It was never sent, and never will be. Only old ones are dropped,
+        # so never the file of a program that is busy right now: that one was touched just before it was taken.
+        for left in path.parent.glob("sending*"):
+            with contextlib.suppress(OSError):  # gone just now, or it can't be deleted: that must not cost this report
+                if left != taken and time.time() - left.stat().st_mtime > 86_400:
+                    left.unlink()
         _, totals = _read(taken)
         lines = taken.read_bytes()
-        taken.unlink()
+        taken.unlink()  # fails if it is gone: then another program sends it
         if _agreed() != ADDRESS or date.today() != today:
             return  # turned off just now, or the computer slept: drop these
         body = json.dumps(report(totals)).encode()
@@ -136,26 +166,30 @@ def _send() -> None:
             # Offline, so it certainly didn't leave: keep the counts. After any other failure it may have arrived, and
             # sending it again could count a run twice, so those are dropped.
             if isinstance(e.reason, (socket.gaierror, ConnectionRefusedError)) and _agreed() == ADDRESS and date.today() == today:
-                with open(path, "ab") as f:
+                with _adding, open(path, "ab") as f:
                     f.write(lines)
     except Exception:
         pass
 
 
 def _delete() -> bool:
-    folder, names = _folder(), ("agreed", "counts", "sending")
+    folder = _folder()
+
+    def ours() -> list[Path]:
+        return [p for p in (folder / "agreed", folder / "counts", *folder.glob("sending*")) if p.exists()]
+
     for wait in (0, 0.05, 0.2):  # another program may be adding its line right now
         time.sleep(wait)
         try:
-            for name in names:
-                (folder / name).unlink(missing_ok=True)
+            for path in ours():
+                path.unlink(missing_ok=True)
             folder.rmdir()
             return True
         except FileNotFoundError:
             return True
         except OSError:
             continue
-    return not any((folder / name).exists() for name in names)
+    return not ours()
 
 
 def _what() -> str:
@@ -166,6 +200,15 @@ def _what() -> str:
         else f"There is nowhere to send reports yet, so the counts stay on this computer, in {_folder()}. If a later version can send them, it won't until you say yes again."
     )
     return f"What {PACKAGE} counts:\n{names}\n\nA report also has the versions of {PACKAGE} and Python, and the system, such as Windows. It never has prompts, answers, code, keys, file names, model names or an ID.\n\n{where}\n"
+
+
+def _someone_is_there() -> bool:
+    """A person can see the question and type an answer. When output is captured nobody sees it, and input() would wait for ever."""
+    try:
+        os.get_terminal_size(sys.stdout.fileno())  # isatty() isn't enough: Windows calls NUL a terminal
+        return sys.stdin.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
 
 
 def command(args: list[str]) -> int:
@@ -181,13 +224,14 @@ def command(args: list[str]) -> int:
         if blocked:
             print(f"They stay off, because {blocked} is set.")
             return 1
-        if not (sys.stdin and sys.stdin.isatty()):
+        if not _someone_is_there():
             print(f"This needs your own yes. Run `{PACKAGE} usage on` yourself, in a terminal.")
             return 1
         try:
             yes = input("Turn usage counts on? [y/N] ").strip().lower() in ("y", "yes")
-        except EOFError:
-            yes = False
+        except EOFError:  # nobody is there. Windows calls an empty stdin a terminal, so this isn't always caught above.
+            print(f"\nNobody answered, so nothing changed. Run `{PACKAGE} usage on` yourself, in a terminal.")
+            return 1
         if not yes:
             print("Nothing changed.")
             return 0

@@ -15,10 +15,15 @@ def add(*names: str) -> None:
     if not _on() or _new is None:
         return
     _new.update(names)
+    from . import _usage
+
     # A program can make thousands of calls, or be killed at any time. So write a count as soon as it isn't
-    # zero, and again each time it has doubled. The rest is written when the program ends.
-    if any(_new[name] > _written[name] for name in names):
+    # zero, and again each time it has doubled. The rest is written once a day, and when the program ends.
+    due = _usage.daily()
+    if due or any(_new[name] > _written[name] for name in names):
         _write()
+    if due:
+        _usage.send_if_due()
 
 
 def mark(name: str) -> None:
