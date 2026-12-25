@@ -83,9 +83,11 @@ def test_answers_without_anything_in_them():
     assert run_tools({"role": "assistant", "content": [], "stop_reason": "end_turn"}, TOOLS) == []
 
 
-def test_openai_chat_calls_in_text():
+def test_openai_chat_calls_in_text(caplog):
     text = 'I will add.\n<tool_call>{"name": "add", "arguments": {"a": 1, "b": 2}}</tool_call>'
+    assert run_tools(chat([], "stop", "I will add."), TOOLS) == [] and not caplog.records
     assert run_tools(chat([], "stop", text), TOOLS) == []
+    assert "in_text=True" in caplog.text
     said, reply = run_tools(chat([], "stop", text), TOOLS, in_text=True)
     call = said["tool_calls"][0]
     assert call["type"] == "function" and json.loads(call["function"]["arguments"]) == {"a": 1, "b": 2}

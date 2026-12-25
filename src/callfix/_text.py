@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 import warnings
 from typing import Any
 
 from . import _tally
 from ._call import Schemas, Tools, _by_name, _fields, _find
-from ._json import Unreadable, read_all
+from ._json import Unreadable, read, read_all
 from ._schema import fields_by_tool
 
 _THINKING = re.compile(r"\s*<think(?:ing)?>.*?</think(?:ing)?>", re.DOTALL)
 _TAG = re.compile(
-    r"<(tool_call|function_call|toolcall)\b[^>]*>(.*?)(?=</?\1\b|$)|<\|(?:python_tag|tool_call_start)\|>(.*?)(?=<\||$)|\[TOOL_CALLS\](.*)",
+    r"<(tool_call|function_call|toolcall)\b[^>]*>(.*?)(?=</?\1\b|$)|<\|(?:python_tag|tool_call_start|tool_call|tools_prefix|plugin)\|>(.*?)(?=<\||$)|\[TOOL_CALLS\](.*?)(?=\[TOOL_CALLS\]|$)",
     re.DOTALL,
 )
-_FUNCTION = re.compile(r"<function=([^>\s]+)>(.*?)(?:</function>|$)", re.DOTALL)
 _FENCE = re.compile(r"```[\w-]*[ \t]*\n")
 _NAME = re.compile(r"""["'](?:name|tool|tool_name|function)["']\s*:\s*["']([^"']+)["']""")
 _ARGS = re.compile(r"""["'](?:arguments|parameters|args|input)["']\s*:\s*""")
@@ -32,29 +32,91 @@ def find_calls(text: str, tools: Tools, schemas: Schemas = None) -> list[dict[st
     A call counts when it is inside a tag such as <tool_call>, or when the whole answer is nothing
     but calls. A call that is only mentioned in a sentence, or shown as an example, is not returned.
     """
+    _tally.mark("in_text")
+    return search(text, tools, schemas)
+
+
+def search(text: Any, tools: Tools, schemas: Schemas = None) -> list[dict[str, Any]]:
     if not isinstance(text, str):
         return []
-    _tally.mark("in_text")
     if thinking := _THINKING.match(text):
         text = text[thinking.end() :]
     by_name, described = _by_name(tools), fields_by_tool(schemas)
     order = {name: [f.name for f in _fields(tool, described.get(name))[0]] for name, tool in by_name.items()}
-    if functions := _FUNCTION.findall(text):
-        return [_from_function_tag(name, body) for name, body in functions]
+    if calls := _one_by_one(text) or _glm(text, order) or _deepseek(text) or _json_after_name(text) or _gemma(text):
+        return calls
     if chunks := ["".join(groups[1:]) for groups in _TAG.findall(text)]:
         return [call for chunk in chunks if chunk.strip() for call in _from_tag(chunk, order)]
+    if text.lstrip().startswith("functools["):  # Phi-4-mini
+        return _from_tag(text.lstrip().removeprefix("functools"), order)
     return _from_whole(text, order)
 
 
-def _from_function_tag(name: str, body: str) -> dict[str, Any]:
-    args = {}
-    for piece in body.split("<parameter=")[1:]:
-        key, _, rest = piece.partition(">")
-        value, closed, _ = rest.partition("</parameter>")
-        if not closed:  # Cut off. Unfinished JSON makes run_tool say so.
-            return {"name": name, "arguments": "{"}
-        args[key.strip()] = value.removeprefix("\n").removesuffix("\n")
-    return {"name": name, "arguments": args or body.strip()}
+# The forms below don't have the name and the arguments together in one piece of JSON. Each function returns
+# the calls it finds in one form. Unfinished JSON as the arguments makes run_tool say that the call was cut off.
+_CUT_OFF = "{"
+_TOOL = r"([^\s=<>\[\]{}()\"',:]{1,200})"
+_ONE_BY_ONE = re.compile(rf"""<(function|invoke)(?:=| name=)["']?{_TOOL}["']?>(.*?)(</\1>|$)""", re.DOTALL)
+_PARAMETER = re.compile(r"""<param(?:eter)?(?:=| name=)["']?([^<>"']{1,200})["']?[^<>]{0,50}>""")
+_GLM = re.compile(rf"<tool_call>\s*{_TOOL}\s*(<arg_key>.*?)?(</tool_call>|$)", re.DOTALL)
+_DEEPSEEK = re.compile(r"<｜tool▁call▁begin｜>(.*?)(?=<｜tool▁calls?▁|$)", re.DOTALL)
+_DEEPSEEK_CALL = re.compile(rf"(?:function<｜tool▁sep｜>{_TOOL}\s*```(?:json)?|{_TOOL}<｜tool▁sep｜>)(.*)", re.DOTALL)
+_MISTRAL = re.compile(rf"\[TOOL_CALLS\]\s*{_TOOL}(?:\[CALL_ID\]\w+)?(?:\[ARGS\])?\s*(\{{.*?)(?=\[TOOL_CALLS\]|$)", re.DOTALL)
+_GEMMA = re.compile(rf"(?:<\|tool_call>|<start_function_call>)\s*call:{_TOOL}\s*(\{{.*?)(?:<tool_call\|>|<end_function_call>|$)", re.DOTALL)
+_GPT_OSS = re.compile(rf"\bto=(?:functions\.)?{_TOOL}[^{{}}\n]{{0,100}}?<\|message\|>(.*?)(?=<\|(?:call|end|return|start)\|>|$)", re.DOTALL)
+
+
+def _one_by_one(text: str) -> list[dict[str, Any]]:
+    """Qwen3-Coder, MiniMax, MiniCPM: <function=get_weather><parameter=city>Paris</parameter></function>"""
+    calls = []
+    for _, name, body, closed in _ONE_BY_ONE.findall(text):
+        pieces = _PARAMETER.split(body)
+        values = [rest.partition("</param") for rest in pieces[2::2]]
+        whole = closed and all(end for _, end, _ in values)
+        args = {key.strip(): _value(value) for key, (value, _, _) in zip(pieces[1::2], values)}
+        calls.append({"name": name, "arguments": (args or body.strip()) if whole else _CUT_OFF})
+    return calls
+
+
+def _glm(text: str, order: Order) -> list[dict[str, Any]]:
+    """GLM: <tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>"""
+    calls = []
+    for name, body, closed in _GLM.findall(text):
+        if not body and order.get(name) != []:  # Without arguments it can also be a name in front of some JSON.
+            continue
+        pairs = [piece.partition("</arg_key>") for piece in body.split("<arg_key>")[1:]]
+        args = {key.strip(): _value(rest.partition("<arg_value>")[2].partition("</arg_value>")[0]) for key, _, rest in pairs}
+        calls.append({"name": name, "arguments": args if closed else _CUT_OFF})
+    return calls
+
+
+def _value(text: str) -> str:
+    return text.removeprefix("\n").removesuffix("\n")
+
+
+def _deepseek(text: str) -> list[dict[str, Any]]:
+    """DeepSeek: <｜tool▁call▁begin｜>get_weather<｜tool▁sep｜>{"city": "Paris"}<｜tool▁call▁end｜>, or an older form of it."""
+    found = [_DEEPSEEK_CALL.match(chunk.strip()) for chunk in _DEEPSEEK.findall(text)]
+    return [{"name": m[1] or m[2], "arguments": m[3].strip().removesuffix("```") or _CUT_OFF} for m in found if m]
+
+
+def _json_after_name(text: str) -> list[dict[str, Any]]:
+    """Mistral: [TOOL_CALLS]get_weather[ARGS]{"city": "Paris"}. gpt-oss: to=functions.get_weather<|message|>{"city": "Paris"}<|call|>"""
+    return [{"name": name, "arguments": args.strip() or _CUT_OFF} for form in (_MISTRAL, _GPT_OSS) for name, args in form.findall(text)]
+
+
+def _gemma(text: str) -> list[dict[str, Any]]:
+    """Gemma: <|tool_call>call:get_weather{city:<|"|>Paris<|"|>}<tool_call|>. FunctionGemma has other marks."""
+    calls = []
+    for name, args in _GEMMA.findall(text):
+        for quote in ('<|"|>', "<escape>"):
+            pieces = args.split(quote)
+            args = "".join(json.dumps(piece) if n % 2 else piece for n, piece in enumerate(pieces)) if len(pieces) % 2 else _CUT_OFF
+        try:
+            calls.append({"name": name, "arguments": read(args)[0]})
+        except Unreadable:
+            calls.append({"name": name, "arguments": args})
+    return calls
 
 
 def _from_tag(chunk: str, order: Order) -> list[dict[str, Any]]:

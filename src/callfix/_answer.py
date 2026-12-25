@@ -11,7 +11,7 @@ from typing import Any, NamedTuple
 from . import _tally
 from ._call import Checked, Reply, Schemas, Tools, _by_name, _get, _open, _read_args, _reply, cut_off, has, log, run_tool, run_tool_async
 from ._names import LONGEST
-from ._text import find_calls
+from ._text import find_calls, search
 from ._types import Misfit
 
 # Why an answer stopped, when the last call in it may be incomplete.
@@ -41,7 +41,7 @@ def run_tools(response: Any, tools: Tools, schemas: Schemas = None, *, in_text: 
     empty when the model asked for no tool, which means that its answer is final.
     """
     tools, schemas = _by_name(tools), list(schemas or ())
-    answer = _read(response, lambda text: find_calls(text, tools, schemas) if in_text else [])
+    answer = _read(response, lambda text: _in_text(text, tools, schemas, in_text))
     whole = len(answer.calls) - answer.refused
     replies = [run_tool(call, tools, schemas) for call in answer.calls[:whole]]
     return answer.messages(replies + [_refuse(call) for call in answer.calls[whole:]])
@@ -50,10 +50,18 @@ def run_tools(response: Any, tools: Tools, schemas: Schemas = None, *, in_text: 
 async def run_tools_async(response: Any, tools: Tools, schemas: Schemas = None, *, in_text: bool = False) -> list[Any]:
     """The same as run_tools, for async functions. The tools of one answer run at the same time."""
     tools, schemas = _by_name(tools), list(schemas or ())
-    answer = _read(response, lambda text: find_calls(text, tools, schemas) if in_text else [])
+    answer = _read(response, lambda text: _in_text(text, tools, schemas, in_text))
     whole = len(answer.calls) - answer.refused
     replies = await asyncio.gather(*(run_tool_async(call, tools, schemas) for call in answer.calls[:whole]))
     return answer.messages([*replies, *(_refuse(call) for call in answer.calls[whole:])])
+
+
+def _in_text(text: Any, tools: Tools, schemas: Schemas, wanted: bool) -> list[dict[str, Any]]:
+    if wanted:
+        return find_calls(text, tools, schemas)
+    if search(text, tools, schemas):
+        log.warning("The model wrote a tool call in its text, and it was not run. To run such calls, use run_tools(..., in_text=True).")
+    return []
 
 
 def _refuse(call: Any) -> Reply:

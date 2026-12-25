@@ -80,13 +80,13 @@ It uses your type hints, so add them: `def get_weather(city: str, days: int = 3)
 
 ## Small local models
 
-Small models often write the call in their answer as text, and `tool_calls` stays empty. Then your program thinks that the model is done. Turn this on to find those calls:
+Small models often write the call in their answer as text, and `tool_calls` stays empty. Then your program thinks that the model is done. callfix logs a warning when that happens. Turn this on to run those calls:
 
 ```python
 messages += run_tools(response, tools, in_text=True)
 ```
 
-It only counts a call inside a tag such as `<tool_call>`, or an answer that is nothing but calls. A call that is mentioned in a sentence is left alone. `find_calls(text, tools)` does only the finding.
+It knows how Qwen, Llama, Gemma, Mistral, DeepSeek, gpt-oss, GLM, Phi, Granite and others write a call. It only counts a call inside the model's own marks, such as `<tool_call>`, or an answer that is nothing but calls. A call that is mentioned in a sentence is left alone. `find_calls(text, tools)` does only the finding.
 
 ## MCP tools
 
@@ -125,6 +125,8 @@ On the answers of 109 model set-ups published by the [Berkeley Function Calling 
 - 11,516 calls had a valid form. callfix changed none of them.
 - 345 calls had a broken one. It repaired 63, and wrote a message for the other 282.
 - 500 calls were cut off at every possible point, 40,588 in all. It ran none of them.
+
+The forms in which models write a call as text come from the models' own templates and from the tests of vLLM. Each one was cut off at every point too, and none of the half calls ran.
 
 Big hosted models rarely break a call on questions as simple as these, so there you will mostly notice that a failing tool no longer stops your program. Repairs matter more with small models. The replies were checked against the OpenAI, Anthropic, Ollama and Google Gen AI packages, and the MCP tools against a server made with the MCP package, but not with live calls to a model.
 

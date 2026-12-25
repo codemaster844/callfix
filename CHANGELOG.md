@@ -10,4 +10,4 @@ First release, an early version: names and messages may still change.
 - Takes tool descriptions (JSON schemas) for functions without type hints, and works with MCP tools.
 - `fix` checks a call without running it.
 - Usage counts, off unless you turn them on with `callfix usage on`. Nothing is sent: there is nowhere to send it yet.
-- `find_calls` finds calls that a small model wrote as text.
+- Finds calls that a small model wrote as text, in the forms of Qwen, Llama, Gemma, Mistral, DeepSeek, gpt-oss, GLM, Phi, Granite and others.
