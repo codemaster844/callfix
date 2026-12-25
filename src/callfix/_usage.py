@@ -6,21 +6,22 @@ What that yes covers:
 - One ADDRESS. If a later version has another one, nothing is sent until the person says yes again.
 - At most one report a week, so the number of reports shows how many computers use the package.
 
-The code is shared with babysit, where only PACKAGE and COUNTS differ. A run is one program, see _tally.py.
+To use it in another package, copy this file and change PACKAGE and COUNTS. Call count() as soon as something is
+used, because a server that is stopped by a signal never reaches its end, and again at the end for what came later.
+Call send_if_due() when a run starts, and command() for `<package> usage`.
 """
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
-import platform
 import sys
 import threading
-import urllib.request
+import time
 from collections import Counter
 from collections.abc import Mapping
 from datetime import date
-from importlib import metadata
 from pathlib import Path
 
 PACKAGE = "callfix"
@@ -58,25 +59,29 @@ def _agreed() -> str | None:
     """The address the person said yes to ("" if there was none), or None while it's off."""
     try:
         return None if _blocked() else (_folder() / "agreed").read_text("utf-8")
-    except OSError:
+    except (OSError, ValueError, RuntimeError):  # not there, damaged, or no home folder: that's not a yes
         return None
 
 
 def _read(path: Path) -> tuple[date | None, Counter[str]]:
-    """The day of the first run in a file of counts, and the totals."""
+    """The day of the oldest run in a file of counts, and the totals."""
     first, totals = None, Counter[str]()
-    for line in path.read_text("utf-8").splitlines():
+    for line in path.read_text("utf-8", errors="replace").splitlines():
         try:
             run = json.loads(line)
-            first = first or date.fromisoformat(run["day"])
-            totals.update({k: int(run["counts"][k]) for k in COUNTS if k in run["counts"]})
-        except (ValueError, KeyError, TypeError):
-            continue
+            day, counts = date.fromisoformat(run["day"]), {k: int(run["counts"][k]) for k in COUNTS if k in run["counts"]}
+        except (ValueError, KeyError, TypeError, OverflowError):
+            continue  # a damaged line
+        first = min(first or day, day)
+        totals.update(counts)
     return first, totals
 
 
 def report(totals: Mapping[str, int]) -> dict[str, object]:
     """Everything a report holds."""
+    import platform  # these are slow to load, so only when they are needed
+    from importlib import metadata
+
     try:
         version = metadata.version(PACKAGE)
     except metadata.PackageNotFoundError:
@@ -85,13 +90,13 @@ def report(totals: Mapping[str, int]) -> dict[str, object]:
 
 
 def count(run: Mapping[str, int]) -> None:
-    """Add one run to the counts, if they are on. Never raises."""
+    """Add to the counts, if they are on. Give each thing once. Never raises."""
     try:
         counts = {k: int(run[k]) for k in COUNTS if run.get(k)}
         path = _folder() / "counts"
         if not counts or _agreed() is None or (path.exists() and path.stat().st_size > _MAX_BYTES):
             return
-        # One line for each run, never a rewrite: with several programs at once, a rewrite can bring back counts that were already sent.
+        # Always a new line, never a rewrite: with several programs at once, a rewrite can bring back counts that were already sent.
         with open(path, "a", encoding="utf-8") as f:  # fails if the folder is gone, which means it was just turned off
             f.write(json.dumps({"day": date.today().isoformat(), "counts": counts}) + "\n")
     except Exception:
@@ -101,10 +106,16 @@ def count(run: Mapping[str, int]) -> None:
 def send_if_due() -> None:
     """Send the counts if the last report was a week ago. Returns at once. Never raises."""
     if ADDRESS and _agreed() == ADDRESS:
-        threading.Thread(target=_send, daemon=True).start()
+        sending = threading.Thread(target=_send, daemon=True)
+        sending.start()
+        atexit.register(sending.join, 2)  # a short program would end before the report is out
 
 
 def _send() -> None:
+    import socket
+    import urllib.error
+    import urllib.request
+
     try:
         path, today = _folder() / "counts", date.today()
         first, _ = _read(path)
@@ -112,26 +123,37 @@ def _send() -> None:
             return
         taken = path.replace(path.with_name("sending"))  # only one program can do this, so nothing is sent twice
         _, totals = _read(taken)
+        lines = taken.read_bytes()
         taken.unlink()
         if _agreed() != ADDRESS or date.today() != today:
             return  # turned off just now, or the computer slept: drop these
         body = json.dumps(report(totals)).encode()
-        urllib.request.urlopen(urllib.request.Request(ADDRESS, body, {"content-type": "application/json", "user-agent": PACKAGE}), timeout=5).close()
+        try:
+            urllib.request.urlopen(urllib.request.Request(ADDRESS, body, {"content-type": "application/json", "user-agent": PACKAGE}), timeout=5).close()
+        except urllib.error.URLError as e:
+            # Offline, so it certainly didn't leave: keep the counts. After any other failure it may have arrived, and
+            # sending it again could count a run twice, so those are dropped.
+            if isinstance(e.reason, (socket.gaierror, ConnectionRefusedError)) and _agreed() == ADDRESS and date.today() == today:
+                with open(path, "ab") as f:
+                    f.write(lines)
     except Exception:
         pass
 
 
-def _delete() -> None:
-    folder = _folder()
-    for _ in range(5):  # another program may be adding its line right now
-        for name in ("agreed", "counts", "sending"):
-            (folder / name).unlink(missing_ok=True)
+def _delete() -> bool:
+    folder, names = _folder(), ("agreed", "counts", "sending")
+    for wait in (0, 0.05, 0.2):  # another program may be adding its line right now
+        time.sleep(wait)
         try:
-            return folder.rmdir()
+            for name in names:
+                (folder / name).unlink(missing_ok=True)
+            folder.rmdir()
+            return True
         except FileNotFoundError:
-            return None
+            return True
         except OSError:
             continue
+    return not any((folder / name).exists() for name in names)
 
 
 def _what() -> str:
@@ -148,7 +170,9 @@ def command(args: list[str]) -> int:
     """`<package> usage [on|off]`"""
     agreed, blocked = _agreed(), _blocked()
     if args == ["off"]:
-        _delete()
+        if not _delete():
+            print(f"Couldn't delete everything in {_folder()}. Close programs that use {PACKAGE} and try again, or delete that folder yourself.")
+            return 1
         print("Usage counts are off, and the stored ones are deleted.")
     elif args == ["on"]:
         print(_what())
@@ -173,20 +197,10 @@ def command(args: list[str]) -> int:
         print(f"Use `{PACKAGE} usage`, `{PACKAGE} usage on` or `{PACKAGE} usage off`.", file=sys.stderr)
         return 2
     elif agreed is None:
-        print(
-            f"Usage counts are off{f', because {blocked} is set' if blocked else ''}. Nothing is stored or sent.\n\n{_what()}\nTurn them on with `{PACKAGE} usage on`."
-        )
+        print(f"Usage counts are off{f', because {blocked} is set' if blocked else ''}. Nothing is stored or sent.\n\n{_what()}\nTurn them on with `{PACKAGE} usage on`.")
     else:
         path = _folder() / "counts"
         totals = _read(path)[1] if path.exists() else {}
-        state = (
-            "they stay on this computer"
-            if not ADDRESS
-            else "reports are sent"
-            if agreed == ADDRESS
-            else f"nothing is sent until you run `{PACKAGE} usage on` again, because the address is new"
-        )
-        print(
-            f"Usage counts are on, and {state}. The next report would be exactly this:\n\n{json.dumps(report(totals), indent=2)}\n\nTurn them off with `{PACKAGE} usage off`."
-        )
+        state = "they stay on this computer" if not ADDRESS else "reports are sent" if agreed == ADDRESS else f"nothing is sent until you run `{PACKAGE} usage on` again, because the address is new"
+        print(f"Usage counts are on, and {state}. The next report would be exactly this:\n\n{json.dumps(report(totals), indent=2)}\n\nTurn them off with `{PACKAGE} usage off`.")
     return 0

@@ -1,28 +1,50 @@
 """Usage counts: nothing without a yes, nothing private, nothing twice. Reports only ever go to a stand-in on this machine."""
 
 import json
-import os
-import re
+import socket
 import subprocess
 import sys
 import threading
+import time
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 import pytest
 
-from callfix import _tally, _usage, find_calls, run_tool, run_tools
+from callfix import _usage
+
+FIRST, SECOND = list(_usage.COUNTS)[:2]
 
 
 @pytest.fixture(autouse=True)
 def store(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    """Never the real usage counts of the person who runs the tests."""
     for name in ("CI", "DO_NOT_TRACK"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(_tally, "_process", None)
-    monkeypatch.setattr(_tally, "_counts", None)
-    return tmp_path / "config" / "callfix" / "usage"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    return tmp_path / _usage.PACKAGE / "usage"
+
+
+@pytest.fixture
+def reports(monkeypatch):
+    """A stand-in for the place reports go to. Holds what arrived."""
+    got = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    monkeypatch.setattr(_usage, "ADDRESS", f"http://127.0.0.1:{server.server_port}/reports")
+    yield got
+    server.shutdown()
+    server.server_close()
 
 
 @pytest.fixture
@@ -37,128 +59,19 @@ def person(monkeypatch):
     return answer
 
 
-@pytest.fixture
-def address(monkeypatch):
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            server.requests.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
-            self.send_response(200)
-            self.end_headers()
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.requests = []
-    server.url = f"http://127.0.0.1:{server.server_port}/reports"
-    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
-    monkeypatch.setattr(_usage, "ADDRESS", server.url)
-    yield server
-    server.shutdown()
-    server.server_close()
-
-
-def add(a: int, b: int) -> int:
-    return a + b
-
-
-def fail(why: str):
-    raise ValueError(why)
-
-
-def claude(*calls, stop="tool_use"):
-    content = [{"type": "tool_use", "id": str(n), "name": name, "input": args} for n, (name, args) in enumerate(calls)]
-    return {"role": "assistant", "content": content, "stop_reason": stop}
-
-
 def make_old(store, days=8):
     day = (date.today() - timedelta(days=days)).isoformat()
-    (store / "counts").write_text("".join(json.dumps(json.loads(x) | {"day": day}) + "\n" for x in (store / "counts").read_text().splitlines()))
-
-
-# What callfix counts
+    lines = [json.dumps(json.loads(x) | {"day": day}) for x in (store / "counts").read_text().splitlines()]
+    (store / "counts").write_text("\n".join(lines) + "\n")
 
 
 def test_no_address_exists_yet():
     assert _usage.ADDRESS == ""
 
 
-def test_off_means_nothing_is_kept_or_stored(store):
-    run_tools(claude(("add", {"a": 1, "b": 2})), [add])
-    assert _tally._counts is None
-    _tally._finish()
-    _usage.count({"runs": 1})
+def test_off_means_nothing_is_stored(store):
+    _usage.count({FIRST: 1})
     assert not store.parent.exists()
-
-
-def test_a_whole_program_holds_only_known_names_and_numbers(person, store, capsys):
-    person("yes")
-    calls = [("add", {"a": 1, "b": 2}), ("Add", {"a": "1", "b": 2}), ("private_name", {}), ("add", {"a": "private"}), ("fail", {"why": "private"})]
-    run_tools(claude(*calls), [add, fail])
-    run_tools(claude(("add", {"a": 1, "b": 2}), stop="max_tokens"), [add])
-    run_tool({"id": "c", "type": "function", "function": {"name": "add", "arguments": '{"a": 1'}}, [add], [{"name": "add", "parameters": {}}])
-    find_calls("a private answer", [add])
-    _tally._finish()
-    _tally._finish()  # a second time adds nothing
-    calls = {"calls": 7, "repaired": 1, "cut_off": 2, "unknown_tool": 1, "sent_back": 1, "tool_failed": 1}
-    expected = {"runs": 1, **calls, "whole_answer": 1, "in_text": 1, "schemas": 1, "anthropic": 1, "chat": 1}
-    assert json.loads((store / "counts").read_text()) == {"day": date.today().isoformat(), "counts": expected}
-    capsys.readouterr()
-    _usage.command([])
-    shown = capsys.readouterr().out
-    report = json.loads(shown[shown.index("{") : shown.rindex("}") + 1])
-    assert set(report) == {"package", "version", "python", "system", "counts"} and report["counts"] == expected
-
-
-def test_every_name_the_code_counts_is_explained():
-    source = "".join((Path(_usage.__file__).parent / f"{name}.py").read_text("utf-8") for name in ("_answer", "_call", "_text"))
-    counted = re.findall(r"_tally\.(?:add|mark)\((.*)\)", source)
-    names = {n for line in counted for n in re.findall(r'"(\w+)"', line)} | set(re.findall(r'\}, "(\w+)"\)', source)) | {"runs"}
-    assert names == set(_usage.COUNTS)
-
-
-PROGRAM = """
-import os, sys
-from callfix import run_tools
-def add(a: int, b: int): return a + b
-def go(): run_tools({"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "1", "name": "add", "input": {"a": 1, "b": 2}}]}, [add])
-go()
-if "fork" in sys.argv and os.fork() == 0:
-    if "use" in sys.argv: go()
-    sys.exit()
-if "fork" in sys.argv: os.wait()
-"""
-
-
-@pytest.mark.parametrize("args, lines", [([], 1), (["fork"], 1), (["fork", "use"], 2)])
-def test_a_real_program_writes_one_line_when_it_ends(person, store, args, lines):
-    if args and not hasattr(os, "fork"):
-        pytest.skip("needs fork")
-    person("y")
-    done = subprocess.run([sys.executable, "-c", PROGRAM, *args], capture_output=True, text=True, timeout=60, check=False)
-    assert done.returncode == 0 and not done.stderr and not done.stdout
-    written = [json.loads(line)["counts"] for line in (store / "counts").read_text().splitlines()]
-    assert written == [{"runs": 1, "calls": 1, "whole_answer": 1, "anthropic": 1}] * lines
-
-
-def test_a_broken_setting_changes_nothing(store, monkeypatch):
-    store.mkdir(parents=True)
-    (store / "agreed").write_bytes(b"\xff\xfe\xff")
-    assert run_tools(claude(("add", {"a": 1, "b": 2})), [add])[1]["content"][0]["content"] == "3"
-    assert _tally._counts is None
-
-
-def test_command(store, monkeypatch, capsys):
-    from callfix.__main__ import main
-
-    for args, code, text in ([], 0, "callfix usage on"), (["usage"], 0, "Usage counts are off"), (["--version"], 0, "0."), (["what"], 2, "callfix usage on"):
-        monkeypatch.setattr(sys, "argv", ["callfix", *args])
-        assert main() == code
-        out = capsys.readouterr()
-        assert text in (out.err if code else out.out)
-
-
-# The shared part
 
 
 @pytest.mark.parametrize("answer", ["", "n", "no", "maybe"])
@@ -178,64 +91,75 @@ def test_a_script_or_coding_agent_cannot_say_yes(store, monkeypatch, capsys):
 def test_environment_keeps_it_off(person, store, monkeypatch, name):
     person("y")
     monkeypatch.setenv(name, "1")
-    _usage.count({"runs": 1})
+    _usage.count({FIRST: 1})
     assert not (store / "counts").exists()
     _usage.command(["off"])
     assert person("y") == 1 and not store.exists()
 
 
+def test_the_command_shows_the_exact_report(person, capsys):
+    person("yes")
+    _usage.count({FIRST: 1, SECOND: 2})
+    capsys.readouterr()
+    _usage.command([])
+    shown = capsys.readouterr().out
+    report = json.loads(shown[shown.index("{") : shown.rindex("}") + 1])
+    assert set(report) == {"package", "version", "python", "system", "counts"} and report["counts"] == {FIRST: 1, SECOND: 2}
+
+
 def test_unknown_names_and_text_are_dropped(person, store):
     person("y")
-    _usage.count({"runs": 1, "prompt": "secret"})
-    _usage.count({"runs": "a secret"})
+    _usage.count({FIRST: 1, "prompt": "secret"})
+    _usage.count({FIRST: "a secret"})
     assert "secret" not in (store / "counts").read_text()
 
 
 def test_off_deletes_everything(person, store):
     person("y")
-    _usage.count({"runs": 1})
+    _usage.count({FIRST: 1})
     assert (store / "counts").exists()
     _usage.command(["off"])
     assert not store.exists()
-    _usage.count({"runs": 1})  # a program that was still running
+    _usage.count({FIRST: 1})  # a program that was still running
     assert not store.exists()
 
 
-def test_a_report_goes_out_once_a_week(person, store, address):
+def test_a_report_goes_out_once_a_week(person, store, reports):
     person("y")
-    _usage.count({"runs": 1, "calls": 2})
-    _usage.count({"runs": 1})
+    _usage.count({FIRST: 1, SECOND: 2})
+    _usage.count({FIRST: 1})
     _usage._send()
-    assert not address.requests  # less than a week
+    assert not reports  # less than a week
     make_old(store)
     threads = [threading.Thread(target=_usage._send) for _ in range(8)]
     [t.start() for t in threads]
     [t.join() for t in threads]
-    assert [r["counts"] for r in address.requests] == [{"runs": 2, "calls": 2}]
-    _usage.count({"runs": 1})
+    assert [r["counts"] for r in reports] == [{FIRST: 2, SECOND: 2}]
+    _usage.count({FIRST: 1})
     _usage._send()
-    assert len(address.requests) == 1
+    assert len(reports) == 1
 
 
-def test_a_yes_covers_one_address(person, store, address, monkeypatch, capsys):
+def test_a_yes_covers_one_address(person, store, reports, monkeypatch, capsys):
+    later = _usage.ADDRESS
     monkeypatch.setattr(_usage, "ADDRESS", "")
     person("y")
-    _usage.count({"runs": 1})
+    _usage.count({FIRST: 1})
     make_old(store)
-    monkeypatch.setattr(_usage, "ADDRESS", address.url)  # a later version
+    monkeypatch.setattr(_usage, "ADDRESS", later)
     _usage.send_if_due()
     _usage._send()
-    assert not address.requests
+    assert not reports
     _usage.command([])
-    assert "nothing is sent until you run `callfix usage on` again" in capsys.readouterr().out
+    assert "nothing is sent until you run" in capsys.readouterr().out
 
 
 # The paths that broke a rule in the model of this flow
 
 
-def test_turned_off_between_taking_and_posting(person, store, address, monkeypatch):
+def test_turned_off_between_taking_and_posting(person, store, reports, monkeypatch):
     person("y")
-    _usage.count({"runs": 1})
+    _usage.count({FIRST: 1})
     make_old(store)
     read = _usage._read
 
@@ -249,36 +173,158 @@ def test_turned_off_between_taking_and_posting(person, store, address, monkeypat
 
     monkeypatch.setattr(_usage, "_read", read_then_off)
     _usage._send()
-    assert not address.requests
+    assert not reports
 
 
-def test_a_run_that_ends_while_a_report_is_sent_is_not_counted_twice(person, store, address, monkeypatch):
+def test_a_run_that_ends_while_a_report_is_sent_is_not_counted_twice(person, store, reports, monkeypatch):
     person("y")
-    _usage.count({"runs": 1})
+    _usage.count({FIRST: 1})
     make_old(store)
-    monkeypatch.setattr(_usage, "report", lambda totals: _usage.count({"calls": 1}) or dict(totals))  # another program ends right now
+    monkeypatch.setattr(_usage, "report", lambda totals: _usage.count({SECOND: 1}) or dict(totals))  # another program ends right now
     _usage._send()
     make_old(store)
     monkeypatch.setattr(_usage, "report", dict)
     _usage._send()
-    assert address.requests == [{"runs": 1}, {"calls": 1}]
-
-
-def test_a_dead_address_changes_nothing(person, store, monkeypatch):
-    monkeypatch.setattr(_usage, "ADDRESS", "http://127.0.0.1:9/reports")
-    person("y")
-    _usage.count({"runs": 1})
-    make_old(store)
-    _usage._send()
-    assert not (store / "counts").exists()
-    _usage.count({"runs": 1})
-    (store / "counts").write_text("{broken\n[]\n")
-    _usage._send()
+    assert reports == [{FIRST: 1}, {SECOND: 1}]
 
 
 def test_the_file_stops_growing(person, store, monkeypatch):
     person("y")
     monkeypatch.setattr(_usage, "_MAX_BYTES", 100)
     for _ in range(20):
-        _usage.count({"runs": 1})
+        _usage.count({FIRST: 1})
     assert (store / "counts").stat().st_size < 200
+
+
+# Damaged files and folders
+
+
+@pytest.mark.parametrize("damage", [b"\xff\xfe\x00broken", b"{broken\n[]\n4\n\xff\xfe\n", b'{"day": "2020-01-01", "counts": {"NAME": Infinity}}\n{"day": 5}\n'])
+@pytest.mark.parametrize("name", ["agreed", "counts"])
+def test_damaged_files_never_raise(person, store, reports, monkeypatch, capsys, name, damage):
+    person("y")
+    _usage.count({FIRST: 1})
+    (store / name).write_bytes(damage.replace(b"NAME", FIRST.encode()))
+    _usage.count({FIRST: 1})
+    _usage.send_if_due()
+    _usage._send()
+    assert _usage.command([]) == 0
+    assert ("counts are off" in capsys.readouterr().out.lower()) is (name == "agreed" and b"\xff" in damage)
+    assert _usage.command(["off"]) == 0 and not store.exists()
+
+
+def test_a_damaged_line_does_not_lose_the_others(person, store):
+    person("y")
+    _usage.count({FIRST: 1})
+    with (store / "counts").open("ab") as f:
+        f.write(b"\xff\xfe\n")
+    _usage.count({FIRST: 1})
+    assert _usage._read(store / "counts") == (date.today(), {FIRST: 2})
+
+
+def test_no_home_folder_never_raises(monkeypatch):
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setattr(_usage.Path, "home", no_home)
+    monkeypatch.setattr(_usage, "ADDRESS", "http://127.0.0.1:9/reports")
+    _usage.count({FIRST: 1})
+    _usage.send_if_due()
+
+
+def test_off_says_so_when_it_cannot_delete(person, store, monkeypatch, capsys):
+    person("y")
+
+    def busy(self, missing_ok=False):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(_usage.Path, "unlink", busy)
+    assert _usage.command(["off"]) == 1
+    out = capsys.readouterr().out
+    assert "Couldn't delete" in out and str(store) in out and "are deleted" not in out
+
+
+# Short programs
+
+
+def program(code, *flags):
+    """Runs a short program that has this module as `u`, and returns how long it took."""
+    setup = "import importlib.util as i, sys; s = i.spec_from_file_location('u', sys.argv[1]); u = i.module_from_spec(s); s.loader.exec_module(u)\n"
+    start = time.monotonic()
+    p = subprocess.run([sys.executable, *flags, "-c", setup + code, _usage.__file__, _usage.ADDRESS], check=False, capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return time.monotonic() - start
+
+
+def test_importing_it_loads_nothing_slow():
+    program("slow = {'urllib.request', 'platform', 'importlib.metadata'} & set(sys.modules)\nassert not slow, slow", "-I", "-S")
+
+
+def test_a_short_program_still_sends_its_report(person, store, reports):
+    person("y")
+    _usage.count({FIRST: 1})
+    make_old(store)
+    program("u.ADDRESS = sys.argv[2]; u.send_if_due()")
+    assert len(reports) == 1
+
+
+def test_a_silent_address_holds_a_program_up_for_two_seconds_at_most(person, store, monkeypatch):
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # takes the connection and never answers
+        monkeypatch.setattr(_usage, "ADDRESS", f"http://127.0.0.1:{silent.getsockname()[1]}/reports")
+        person("y")
+        quick = program("u.ADDRESS = sys.argv[2]; u.send_if_due()")  # nothing is due
+        _usage.count({FIRST: 1})
+        make_old(store)
+        slow = program("u.ADDRESS = sys.argv[2]; u.send_if_due()")
+    assert 1.5 < slow - quick < 3.5
+
+
+def test_offline_keeps_the_counts_for_later(person, store, reports, monkeypatch):
+    person("y")
+    _usage.count({FIRST: 1})
+    make_old(store)
+    works = _usage.ADDRESS
+    for nowhere in ("http://127.0.0.1:9/reports", "http://no-such-host.invalid/reports"):
+        monkeypatch.setattr(_usage, "ADDRESS", nowhere)
+        (store / "agreed").write_text(nowhere)
+        _usage._send()
+        _usage.count({FIRST: 1})  # a newer line, before or after the old one
+    monkeypatch.setattr(_usage, "ADDRESS", works)
+    (store / "agreed").write_text(works)
+    _usage._send()  # still due: the oldest line is over a week old
+    assert [r["counts"] for r in reports] == [{FIRST: 3}]
+
+
+@pytest.mark.parametrize("what", ["silent", "error"])
+def test_a_report_that_may_have_arrived_is_never_sent_again(person, store, monkeypatch, what):
+    import urllib.error
+    import urllib.request
+
+    def fail(*a, **kw):
+        raise TimeoutError if what == "silent" else urllib.error.HTTPError("http://x", 500, "broken", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    monkeypatch.setattr(_usage, "ADDRESS", "http://127.0.0.1:9/reports")
+    person("y")
+    _usage.count({FIRST: 1})
+    make_old(store)
+    _usage._send()
+    assert not (store / "counts").exists()
+
+
+def test_turned_off_while_offline_stays_off(person, store, monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    def off_then_fail(*a, **kw):
+        _usage.command(["off"])
+        raise urllib.error.URLError(ConnectionRefusedError())
+
+    monkeypatch.setattr(urllib.request, "urlopen", off_then_fail)
+    monkeypatch.setattr(_usage, "ADDRESS", "http://127.0.0.1:9/reports")
+    person("y")
+    _usage.count({FIRST: 1})
+    make_old(store)
+    _usage._send()
+    assert not store.exists()

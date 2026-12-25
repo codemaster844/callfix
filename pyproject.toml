@@ -64,6 +64,10 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 160
 
+[tool.ruff.format]
+# The same files as in babysit, so that a fix there can be copied.
+exclude = ["src/callfix/_usage.py", "tests/test_usage.py"]
+
 [tool.ruff.lint]
 # A tool can raise anything, and none of it may stop the agent.
 extend-ignore = ["BLE001"]
