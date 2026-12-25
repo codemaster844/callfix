@@ -45,8 +45,11 @@ def search(text: Any, tools: Tools, schemas: Schemas = None) -> list[dict[str, A
     order = {name: [f.name for f in _fields(tool, described.get(name))[0]] for name, tool in by_name.items()}
     if calls := _one_by_one(text) or _glm(text, order) or _deepseek(text) or _json_after_name(text) or _gemma(text):
         return calls
-    if chunks := ["".join(groups[1:]) for groups in _TAG.findall(text)]:
-        return [call for chunk in chunks if chunk.strip() for call in _from_tag(chunk, order)]
+    if tag := _TAG.search(text):
+        chunks = ["".join(groups[1:]) for groups in _TAG.findall(text)]
+        # Some models leave the tag out in front of the first call only.
+        first = _from_whole(text[: tag.start()], order)
+        return first + [call for chunk in chunks if chunk.strip() for call in _from_tag(chunk, order)]
     if text.lstrip().startswith("functools["):  # Phi-4-mini
         return _from_tag(text.lstrip().removeprefix("functools"), order)
     return _from_whole(text, order)

@@ -15,11 +15,11 @@ You can call these functions:
 
 {tools}
 
-To call a function, write its name and arguments as JSON between <tool_call> and </tool_call>, like this:
+To call a function, write its name and its arguments as JSON between <tool_call> and </tool_call>:
 <tool_call>
-{{"name": "function_name", "arguments": {{"argument": "value"}}}}
+{{"name": <name>, "arguments": {{<arguments>}}}}
 </tool_call>
-You can write several calls, one after another. Then stop, and you will be given the results."""
+Then stop. You will be given the result before you go on."""
 
 
 def describe(tools: Tools, schemas: Schemas = None) -> str:

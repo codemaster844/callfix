@@ -131,3 +131,10 @@ def test_numbers_and_calls_without_arguments():
 def test_a_full_stop_after_a_call():
     (call,) = find_calls('<tool_call>{"name": "write", "arguments": {"path": "a"}}.', [write])
     assert fix(call, [write]).ok
+
+
+def test_a_call_without_a_tag_in_front_of_others():
+    plain = '{"name": "write", "arguments": {"path": "a"}}'
+    tagged = '<tool_call>{"name": "write", "arguments": {"path": "b"}}</tool_call>'
+    assert [fix(c, [write]).args["path"] for c in find_calls(plain + "\n" + tagged, [write])] == ["a", "b"]
+    assert [fix(c, [write]).args["path"] for c in find_calls("For example " + plain + "\n" + tagged, [write])] == ["b"]

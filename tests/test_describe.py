@@ -1,6 +1,6 @@
 import pytest
 
-from callfix import describe, find_calls, fix, run_tools
+from callfix import describe, find_calls, run_tools
 
 
 def get_weather(city: str, days: int = 3) -> str:
@@ -20,9 +20,8 @@ def test_describe():
     assert "\n\nnow()\n\n" in text
 
 
-def test_the_example_in_it_is_a_call_that_can_be_read():
-    (call,) = find_calls(describe([now]).partition("like this:")[2], [now])
-    assert fix(call, {"function_name": lambda argument: argument}).args == {"argument": "value"}
+def test_a_model_that_repeats_it_calls_nothing():
+    assert find_calls(describe([now]), [now]) == []
 
 
 SCHEMA = {
