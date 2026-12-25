@@ -38,9 +38,8 @@ When a call can't be repaired, the model gets a message it can act on:
 
 ```
 get_weather was not run, because the call has a problem:
-- city is missing
-- days should be int, but you sent 'soon'
-Call it again as: get_weather(city: str, days: int = 3)
+- city is missing; it should be str
+Call it again with arguments of this form, and fill in every "...": {"days": 5, "city": "..."}
 ```
 
 ## With your provider
@@ -57,7 +56,18 @@ Call it again as: get_weather(city: str, days: int = 3)
 
 For async functions, use `await run_tools_async(response, tools)`. The tools of one answer then run at the same time.
 
-If you stream, pass the finished message, such as Anthropic's `stream.get_final_message()`.
+To show the answer while it is being written, collect the pieces of the stream in a list, and pass the list:
+
+```python
+pieces = []
+for piece in client.chat.completions.create(model=model, messages=messages, tools=schemas, stream=True):
+    show(piece)  # your own code
+    pieces.append(piece)
+
+new = run_tools(pieces, tools)
+```
+
+This works for all five. If the connection broke off halfway, the last call doesn't run.
 
 To handle each call yourself, use `run_tool(call, tools)`. It takes one call and returns one reply. A reply is an ordinary dict with a few extras for you: `reply.ok`, `reply.value` (what your function returned), `reply.fixes` (what was repaired, in plain words) and `reply.error` (the exception, if there was one).
 
@@ -80,13 +90,34 @@ It uses your type hints, so add them: `def get_weather(city: str, days: int = 3)
 
 ## Small local models
 
-Small models often write the call in their answer as text, and `tool_calls` stays empty. Then your program thinks that the model is done. callfix logs a warning when that happens. Turn this on to run those calls:
+Small models make more mistakes, so this is where callfix helps most ([numbers below](#how-it-was-tested)). When Ollama can't use a call, you can get [an empty answer](https://github.com/ollama/ollama/issues/19187) without an error. callfix notices that the model did write something, and asks it again.
+
+Some models have no support for tools at all. For those, `describe` puts your tools in the system message, and `in_text=True` finds the calls in the model's text:
 
 ```python
-messages += run_tools(response, tools, in_text=True)
+import ollama
+from callfix import describe, run_tools
+
+messages = [
+    {"role": "system", "content": describe(tools)},
+    {"role": "user", "content": "What will the weather be like in Paris?"},
+]
+
+for _ in range(20):
+    response = ollama.chat(model="qwen3:1.7b", messages=messages)
+    new = run_tools(response, tools, in_text=True)
+    if not new:
+        break
+    messages += new
+
+print(response.message.content)
 ```
 
-It knows how Qwen, Llama, Gemma, Mistral, DeepSeek, gpt-oss, GLM, Phi, Granite and others write a call. It only counts a call inside the model's own marks, such as `<tool_call>`, or an answer that is nothing but calls. A call that is mentioned in a sentence is left alone. `find_calls(text, tools)` does only the finding.
+`describe` makes its text from your type hints and docstrings, so you don't have to write JSON schemas. Don't use Ollama's own `tools` setting with it.
+
+For a job with several steps, small models like to write all their calls at once and guess the results. Add `options={"stop": ["</tool_call>"]}` to `ollama.chat` to make the model wait for each result. Leave it out for questions that need several separate calls, because the model may then stop after the first one.
+
+`in_text=True` knows how Qwen, Llama, Gemma, Mistral, DeepSeek, gpt-oss, GLM, Phi, Granite and others write a call. It only counts a call inside the model's own marks, such as `<tool_call>`, or an answer that is nothing but calls. A call that is mentioned in a sentence is left alone. Without it, callfix logs a warning when a call was written as text and not run. `find_calls(text, tools)` does only the finding.
 
 ## MCP tools
 
@@ -128,7 +159,19 @@ On the answers of 109 model set-ups published by the [Berkeley Function Calling 
 
 The forms in which models write a call as text come from the models' own templates and from the tests of vLLM. Each one was cut off at every point too, and none of the half calls ran.
 
-Big hosted models rarely break a call on questions as simple as these, so there you will mostly notice that a failing tool no longer stops your program. Repairs matter more with small models. The replies were checked against the OpenAI, Anthropic, Ollama and Google Gen AI packages, and the MCP tools against a server made with the MCP package, but not with live calls to a model.
+Big hosted models rarely break a call on questions as simple as these, so there you will mostly notice that a failing tool no longer stops your program. Repairs matter more with small models. The replies were checked against the OpenAI, Anthropic, Ollama and Google Gen AI packages, and the MCP tools against a server made with the MCP package. No paid service was called.
+
+Two small models did real tasks with seven tools, on a Mac with Ollama. Each way got 96 tries, and [a script](https://github.com/codemaster844/callfix/blob/main/benchmarks/small_models.py) checked what the tools were really asked to do:
+
+| Tries that ended right, of 96 | Qwen3 1.7B | Qwen3 0.6B |
+| --- | --- | --- |
+| A plain loop, with the line under [Why](#why) | 79 | 43 |
+| `run_tools` | 94 | 68 |
+| `run_tools` with `describe` | 94 | 65 |
+
+These are 12 simple tasks, tried 8 times each, so your own numbers will differ. Jobs that need several steps are much harder for models of this size: the bigger one got 8 to 14 of 28 tries right, depending on the settings.
+
+The wording of the messages was tested too. In another round of tasks, the two models made 51 calls that callfix could not repair. With the error text of Pydantic and "Fix the errors and try again", they corrected 2 of them. With callfix's message, which shows the model its own call with the wrong parts left blank, they corrected 34. A big model may do well with either.
 
 ## Usage counts
 

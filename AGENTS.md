@@ -13,7 +13,7 @@ if not new:
 messages += new
 ```
 
-- `response` is the whole answer as the provider's package gives it: OpenAI chat or Responses, Anthropic, Gemini `generate_content`, or Ollama. Not a stream: pass the finished message.
+- `response` is the whole answer as the provider's package gives it: OpenAI chat or Responses, Anthropic, Gemini `generate_content`, or Ollama. For a stream, collect every piece in a list and pass the list.
 - `tools` is a list of the functions, or a dict of name to function. The names must match the ones in the schemas sent to the model.
 - `new` already holds the model's own message, followed by the results. Don't append the model's message yourself, or it is there twice. For OpenAI Responses, add `new` to the `input` list. For Gemini, add it to `contents`. When `new` is empty, nothing was added, so append the final answer yourself if the conversation goes on.
 - Keep the program's limit on the number of rounds, or add one.

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from . import _tally
 from ._call import Checked, Reply, Schemas, Tools, _by_name, _get, _open, _read_args, _reply, cut_off, has, log, run_tool, run_tool_async
 from ._names import LONGEST
+from ._stream import as_dict, joined
 from ._text import find_calls, search
 from ._types import Misfit
 
@@ -40,7 +41,7 @@ class _Answer(NamedTuple):
 def run_tools(response: Any, tools: Tools, schemas: Schemas = None, *, in_text: bool = False) -> list[Any]:
     """Run every tool the model asked for, and return the messages to add to the conversation.
 
-    response: the whole answer, as OpenAI, Anthropic, Gemini or Ollama gives it, not a stream.
+    response: the whole answer, as OpenAI, Anthropic, Gemini or Ollama gives it. For a stream, a list of all its pieces.
     tools: your functions, as a list or as a dict of name to function.
     schemas: the tool descriptions you send to the model. Only needed if your functions have no type hints.
     in_text: also run calls that a model wrote in its text, for example because of describe(tools).
@@ -81,6 +82,9 @@ def _refuse(call: Any) -> Reply:
 
 
 def _read_all(response: Any, find: Find) -> _Answer:
+    if isinstance(response, (list, tuple)):
+        _tally.mark("stream")
+        response = joined(response)
     answer = _read(response, find)
     if answer.calls or not (lost := _lost(response)):
         return answer
@@ -113,7 +117,7 @@ def _says_nothing(part: Any) -> bool:
     """Whether a message, or a part of one, holds nothing but thoughts."""
     if _get(part, "type") in ("thinking", "redacted_thinking", "reasoning"):
         return True
-    fields = {key: value for key, value in _as_dict(part).items() if key not in _NOT_SAID}
+    fields = {key: value for key, value in as_dict(part).items() if key not in _NOT_SAID}
     if isinstance(content := fields.get("content"), list):
         return all(_says_nothing(piece) for piece in content)
     return not any(value.strip() if isinstance(value, str) else value for value in fields.values())
@@ -131,12 +135,15 @@ def _read(response: Any, find: Find) -> _Answer:
         return _from_anthropic(content or [], stop)
     if isinstance(output := _get(response, "output"), list):  # OpenAI, the Responses API
         calls = [item for item in output if _get(item, "type") == "function_call"]
-        cut = _get(response, "status") == "incomplete"
+        cut = _get(response, "status") not in (None, "completed")
         said = [_with_json(item) for item in output]
         return _Answer(calls, _last(cut, calls, output), lambda replies: [*said, *replies] if replies else [])
     if has(response, "candidates"):  # Gemini
         return _from_gemini((_get(response, "candidates") or [None])[0])
-    raise TypeError(f"run_tools takes the whole answer from the model, not {type(response).__name__}. For a single call, use run_tool")
+    raise TypeError(
+        f"run_tools takes the whole answer from the model, not {type(response).__name__}. "
+        "For a stream, collect its pieces in a list and pass that. For a single call, use run_tool"
+    )
 
 
 def _last(cut: bool, calls: list[Any], items: list[Any]) -> int:
@@ -147,7 +154,7 @@ def _last(cut: bool, calls: list[Any], items: list[Any]) -> int:
 def _from_anthropic(content: list[Any], stop: Any) -> _Answer:
     # After a refusal, a call may be incomplete, and Claude won't go on with this conversation.
     calls = [block for block in content if _get(block, "type") == "tool_use"] if stop != "refusal" else []
-    said = {"role": "assistant", "content": content}
+    said = {"role": "assistant", "content": [_with_input(block) for block in content]}
     refused = len(calls) if stop == "schema_enforcement_failed" else _last(stop in _CUT, calls, content)
 
     def messages(replies: list[Reply]) -> list[Any]:
@@ -180,9 +187,9 @@ def _from_chat(message: Any, stop: Any, find: Find) -> _Answer:
         return _Answer(found, _last(stop in _CUT, found, found), lambda replies: [message, _in_words(replies)])
     said = message
     if any(_unreadable(_get(call, "function")) for call in calls):
-        new = [_as_dict(call) for call in asked]
-        new = [{**call, "function": _as_dict(_with_json(call["function"]))} if "function" in call else call for call in new]
-        said = {**_as_dict(said), "tool_calls": new}
+        new = [as_dict(call) for call in asked]
+        new = [{**call, "function": as_dict(_with_json(call["function"]))} if "function" in call else call for call in new]
+        said = {**as_dict(said), "tool_calls": new}
     return _Answer(calls, _last(stop in _CUT, calls, asked), lambda replies: [said, *replies] if replies else [])
 
 
@@ -199,6 +206,13 @@ def _unreadable(function: Any) -> bool:
         return True
 
 
+def _with_input(block: Any) -> Any:
+    """The block with a dict as its input. A stream can hold a broken one, which arrives as text."""
+    if not isinstance(text := _get(block, "input"), str):
+        return block
+    return {**as_dict(block), "input": json.loads(_with_json({"arguments": text})["arguments"])}
+
+
 def _with_json(function: Any) -> Any:
     """The call with valid JSON as its arguments, because some servers refuse a conversation without it."""
     if not _unreadable(function):
@@ -207,10 +221,4 @@ def _with_json(function: Any) -> Any:
         args = _read_args(_get(function, "arguments"), [], [])
     except Misfit:
         args = {}
-    return {**_as_dict(function), "arguments": json.dumps(args, default=str)}
-
-
-def _as_dict(thing: Any) -> dict[str, Any]:
-    if isinstance(thing, Mapping):
-        return dict(thing)
-    return thing.model_dump(exclude_none=True) if hasattr(thing, "model_dump") else dict(getattr(thing, "__dict__", {"text": thing}))
+    return {**as_dict(function), "arguments": json.dumps(args, default=str)}

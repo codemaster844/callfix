@@ -35,6 +35,7 @@ COUNTS = {
     "sent_back": "of those, not run because of another problem",
     "tool_failed": "tools that ran and failed",
     "whole_answer": "programs that used run_tools",
+    "stream": "programs that passed a streamed answer",
     "in_text": "programs that looked for calls in the text of an answer",
     "schemas": "programs that passed tool descriptions",
     "describe": "programs that used describe",

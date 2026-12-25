@@ -9,6 +9,7 @@ First release, an early version: names and messages may still change.
 - Never runs a call that was cut off, also when the provider hands it over looking whole.
 - Takes tool descriptions (JSON schemas) for functions without type hints, and works with MCP tools.
 - `fix` checks a call without running it.
+- Takes a streamed answer too, as a list of its pieces. If the stream broke off, its last call doesn't run.
 - Usage counts, off unless you turn them on with `callfix usage on`. Nothing is sent: there is nowhere to send it yet.
 - When a call can't be repaired, the model sees its own call with the wrong parts left blank. In tests with small models, that made them correct themselves more often than a list of the tool's arguments.
 - Notices an answer that arrived empty although the model wrote something, as Ollama does with a call that it can't read, and asks the model again.
