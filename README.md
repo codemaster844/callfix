@@ -2,6 +2,10 @@
 
 Your AI agent asks for tools. callfix runs them, even when a request is a little wrong, and gives you the messages to send back.
 
+<video src="https://github.com/user-attachments/assets/26c12d7b-4e35-4c50-a7bb-5247a8d4a91e" controls width="720">
+  <a href="https://github.com/user-attachments/assets/26c12d7b-4e35-4c50-a7bb-5247a8d4a91e"><img src="https://raw.githubusercontent.com/codemaster844/callfix/main/docs/video.png" alt="Watch the video, 40 seconds: callfix repairs an agent's broken tool call and runs the tool." width="720"></a>
+</video>
+
 ```python
 from callfix import run_tools
 
@@ -207,3 +211,7 @@ callfix can count which of its features you use. This is off unless you turn it 
 - `callfix` writes each repair to Python's `logging` at the INFO level.
 
 This is an early version, so names and messages may still change. MIT licence.
+
+## Disclaimer
+
+callfix comes as is, without any warranty. You use it at your own risk. As far as the law allows, its author isn't liable for any damage or loss that comes from using it. The full terms are in the [LICENSE](https://github.com/codemaster844/callfix/blob/main/LICENSE) file.
