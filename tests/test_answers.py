@@ -254,7 +254,7 @@ def test_async_tools_run_at_the_same_time():
 def test_wrong_use_is_an_error():
     with pytest.raises(TypeError, match="use run_tool"):
         run_tools({"name": "add", "arguments": {}}, TOOLS)
-    with pytest.raises(TypeError, match="use run_tool"):
+    with pytest.raises(TypeError, match="takes the whole answer"):
         run_tools(None, TOOLS)
 
 

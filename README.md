@@ -7,19 +7,32 @@ Your AI agent asks for tools. callfix runs them, even when a request is a little
 </video>
 
 ```python
-from callfix import run_tools
+from openai import OpenAI
+from callfix import run_tools, schemas_for
 
-tools = [get_weather, send_email]  # your own functions
+
+def get_weather(city: str, days: int = 3) -> str:
+    """Get the weather forecast for a city."""
+    return f"Sunny in {city} for the next {days} days."  # your own code
+
+
+tools = [get_weather]
+schemas = schemas_for(tools, "openai")  # tells the model about your functions
+
+client = OpenAI()
+messages = [{"role": "user", "content": "What will the weather be like in Paris?"}]
 
 for _ in range(20):  # a limit, so that a confused model can't go on forever
-    response = client.chat.completions.create(model=model, messages=messages, tools=schemas)
+    response = client.chat.completions.create(model="gpt-5.4-mini", messages=messages, tools=schemas)
     new = run_tools(response, tools)
     if not new:
         break  # the model asked for nothing more, so this is its answer
     messages += new
+
+print(response.choices[0].message.content)
 ```
 
-Install it with `pip install callfix`. The same line works with OpenAI, Anthropic, Gemini and Ollama. There is no account to make, and it doesn't need any other package.
+Install it with `pip install callfix`. The same two functions work with [OpenAI, Anthropic, Gemini and Ollama](#with-your-provider). There is no account to make, and it doesn't need any other package.
 
 ## Why
 
@@ -68,15 +81,21 @@ The model is a small one, so it doesn't get every question right.
 
 ## With your provider
 
-`run_tools` takes the model's whole answer. It returns the model's own message and the results, in the form and order that provider expects:
+| Provider | `schemas` | `response` comes from | Add `new` to |
+| --- | --- | --- | --- |
+| OpenAI, and services that copy it | `schemas_for(tools, "openai")` | `client.chat.completions.create` | `messages` |
+| OpenAI Responses | `schemas_for(tools, "responses")` | `client.responses.create` | `input` |
+| Anthropic | `schemas_for(tools, "anthropic")` | `client.messages.create` | `messages` |
+| Gemini | `schemas_for(tools, "gemini")` | `client.models.generate_content` | `contents` |
+| Ollama | `schemas_for(tools, "ollama")` | `ollama.chat` | `messages` |
 
-| Provider | `response` comes from | Add the new messages to |
-| --- | --- | --- |
-| OpenAI, and services that copy it | `client.chat.completions.create` | `messages` |
-| OpenAI Responses | `client.responses.create` | `input` |
-| Anthropic | `client.messages.create` | `messages` |
-| Gemini | `client.models.generate_content` | `contents` |
-| Ollama | `ollama.chat` | `messages` |
+Pass the schemas as `tools=schemas`, or for Gemini as `config={"tools": schemas}`.
+
+`schemas_for` writes them from the names, type hints and docstrings of your functions. To explain an argument, write about it in the docstring, or in its type hint: `city: Annotated[str, "in English"]`. If you already have schemas, keep them. callfix doesn't need its own.
+
+With Ollama, `schemas_for` also says in words what is in an object, because Ollama's Python package leaves that out. It matters when a tool takes something like an address: in [a small test](https://github.com/codemaster844/callfix/blob/main/benchmarks/objects.py) with Qwen3 1.7B, 18 of 18 calls could be run, and 0 of 18 when the functions were passed to Ollama as they are.
+
+`run_tools` takes the model's whole answer, so pass `response` itself, not `response.choices[0].message`. It returns the model's own message and the results, in the form and order that provider expects.
 
 For async functions, use `await run_tools_async(response, tools)`. The tools of one answer then run at the same time.
 
@@ -145,7 +164,7 @@ For a job with several steps, small models like to write all their calls at once
 
 ## MCP tools
 
-The tools of an MCP server work the same way. Their descriptions take the place of type hints:
+The tools of an MCP server work the same way. Their descriptions take the place of type hints, and `schemas_for` puts them in your provider's form:
 
 ```python
 def through(name):
@@ -157,7 +176,9 @@ def through(name):
 
 found = (await client.list_tools()).tools
 tools = {tool.name: through(tool.name) for tool in found}
+schemas = schemas_for(tools, "anthropic", found)
 
+# and after each answer
 messages += await run_tools_async(response, tools, found)
 ```
 
@@ -208,7 +229,8 @@ callfix can count which of its features you use. This is off unless you turn it 
 - Only calls to your own functions are run. Other things a provider can ask for, such as a click on a screen, are left to you.
 - A repaired call is still a call the model chose. callfix doesn't check whether it is safe or sensible.
 - The text of your function's errors goes to the model. Keep secrets out of it.
-- `callfix` writes each repair to Python's `logging` at the INFO level.
+- When one of your functions raises an error, the program carries on, and you see a warning with the file and line.
+- `callfix` writes each repair, and each call it sent back, to Python's `logging` at the INFO level.
 
 This is an early version, so names and messages may still change. MIT licence.
 

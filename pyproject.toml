@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "callfix"
-version = "0.1.0"
+version = "0.2.0"
 description = "Run the tools your AI agent asks for. Repairs small mistakes in the call, never runs half a call, and tells the model what to change."
 readme = "README.md"
 requires-python = ">=3.11"

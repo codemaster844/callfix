@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import functools
 import inspect
 import json
 import logging
@@ -14,7 +15,7 @@ from . import _tally
 from ._json import CutOff, Unreadable, read
 from ._names import LONGEST, plain
 from ._schema import fields_by_tool
-from ._types import BLANK, Field, Misfit, draft_fields, fit, fit_fields, hints_of, spell
+from ._types import BLANK, Field, Misfit, draft_fields, fit, fit_fields, hints_of, show, spell
 
 # A model may copy what a message shows, so a long call is not shown again.
 _LONGEST_DRAFT = 1000
@@ -89,7 +90,7 @@ def run_tool(call: Any, tools: Tools, schemas: Schemas = None) -> Reply:
     """
     opened, checked = _open(call), fix(call, tools, schemas)
     if checked.function is not None and inspect.iscoroutinefunction(checked.function):
-        raise TypeError(f"{checked.name} is an async function. Use: await run_tool_async(call, tools)")
+        raise TypeError(_waits(checked.name))
     if not checked.ok:
         return _reply(opened, checked)
     try:
@@ -101,8 +102,12 @@ def run_tool(call: Any, tools: Tools, schemas: Schemas = None) -> Reply:
     if waits:
         if inspect.iscoroutine(value):
             value.close()
-        raise TypeError(f"{checked.name} is an async function. Use: await run_tool_async(call, tools)")
+        raise TypeError(_waits(checked.name))
     return _reply(opened, checked, value, text)
+
+
+def _waits(name: str) -> str:
+    return f"{name} is an async function. Use await run_tools_async instead of run_tools, or await run_tool_async instead of run_tool"
 
 
 async def run_tool_async(call: Any, tools: Tools, schemas: Schemas = None) -> Reply:
@@ -146,6 +151,7 @@ def fix(call: Any, tools: Tools, schemas: Schemas = None) -> Checked:
         _tally.add("calls", "cut_off" if isinstance(misfit, _Half) else "sent_back")
         lines = "\n".join(f"- {p}" for p in misfit.problems)
         problem = f"{name} was not run, because the call has a problem:\n{lines}\n{_again(name, given, fields, extra)}"
+        log.info("%s", problem)
         return Checked(name, {}, function, [], problem)
     _tally.add("calls", *(["repaired"] if fixes else []))
     for line in fixes:
@@ -179,11 +185,16 @@ def _by_name(tools: Tools) -> dict[str, Callable[..., Any]]:
         return dict(tools)
     if callable(tools):
         tools = [tools]
+    if not isinstance(tools, Iterable):
+        raise TypeError(f"tools should be a list of your functions, such as [get_weather], not {tools!r}")
     result: dict[str, Callable[..., Any]] = {}
     for tool in tools:
-        name = getattr(tool, "__name__", None) or getattr(tool, "name", None)
+        named = tool.func if isinstance(tool, functools.partial) else tool
+        name = getattr(named, "__name__", None) or getattr(named, "name", None)
+        if name == "<lambda>":
+            raise TypeError('a lambda has no name of its own, so pass a dict of name to function, such as {"add": lambda a, b: a + b}')
         if not callable(tool) or not isinstance(name, str):
-            raise TypeError(f"tools should be your functions, such as [get_weather], but one of them is {tool!r}")
+            raise TypeError(f"tools should be your functions, such as [get_weather], but one of them is {show(tool)}")
         if name in result:
             raise ValueError(f"two tools are called {name!r}")
         result[name] = tool
@@ -332,8 +343,8 @@ def _open(call: Any) -> _Call:
             return _Call(name, args, lambda text, ok: {**back, "content": text})
         if has(call, "args"):
             return _gemini(call)
-    hint = " Pass one call at a time, in a loop." if isinstance(call, (list, tuple)) else ""
-    raise TypeError(f"This isn't a tool call: {type(call).__name__}.{hint} It should have a name and arguments.")
+    hint = " For the model's whole answer, use run_tools." if not isinstance(call, (list, tuple)) else " Pass one call at a time, in a loop."
+    raise TypeError(f"This isn't a tool call: {type(call).__name__}. It should have a name and arguments.{hint}")
 
 
 def _gemini(call: Any) -> _Call:
@@ -351,12 +362,21 @@ def _reply(opened: _Call, checked: Checked, value: Any = None, text: str = "", e
     _tally.mark(opened.format)
     if checked.ok and not ok:
         _tally.add("tool_failed")
+        log.warning("%s%s. The model was told, and the program carries on.", text[:LONGEST].rstrip("."), _place(error))
     text = text.encode("utf-8", "replace").decode("utf-8")  # Half a character would break the next request.
     reply = Reply(opened.shape(text, ok))
     if ok and "tool_use_id" in reply and _is_content(value):
         reply["content"] = value
     reply.ok, reply.value, reply.text, reply.fixes, reply.error = ok, value, text, checked.fixes, error
     return reply
+
+
+def _place(error: Exception | None) -> str:
+    """Where a tool raised an error, for the person who wrote it."""
+    trace = error.__traceback__ if error is not None else None
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    return f" ({trace.tb_frame.f_code.co_filename}, line {trace.tb_lineno})" if trace is not None else ""
 
 
 def _message(error: Exception) -> str:

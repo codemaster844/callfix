@@ -10,7 +10,7 @@ from typing import Any, NamedTuple
 from . import _tally
 from ._call import Checked, Reply, Schemas, Tools, _by_name, _get, _open, _read_args, _reply, cut_off, has, log, run_tool, run_tool_async
 from ._names import LONGEST
-from ._stream import as_dict, joined
+from ._stream import as_dict, joined, not_whole
 from ._text import find_calls, search
 from ._types import Misfit
 
@@ -129,9 +129,10 @@ def _read(response: Any, find: Find) -> _Answer:
         choice = (_get(response, "choices") or [None])[0]
         return _from_chat(_get(choice, "message"), _get(choice, "finish_reason"), find)
     if _get(response, "message") is not None:  # Ollama
-        return _from_chat(_get(response, "message"), _get(response, "done_reason"), find)
+        return _from_chat(_get(response, "message"), _get(response, "done_reason") or _get(response, "finish_reason"), find)
     content, stop = _get(response, "content"), _get(response, "stop_reason")
-    if (isinstance(content, list) or content is None) and _get(response, "role") == "assistant":  # Anthropic
+    # Anthropic. Ollama's copy of it gives no content at all when a call is lost.
+    if (isinstance(content, list) or (content is None and has(response, "stop_reason"))) and _get(response, "role") == "assistant":
         return _from_anthropic(content or [], stop)
     if isinstance(output := _get(response, "output"), list):  # OpenAI, the Responses API
         calls = [item for item in output if _get(item, "type") == "function_call"]
@@ -140,10 +141,7 @@ def _read(response: Any, find: Find) -> _Answer:
         return _Answer(calls, _last(cut, calls, output), lambda replies: [*said, *replies] if replies else [])
     if has(response, "candidates"):  # Gemini
         return _from_gemini((_get(response, "candidates") or [None])[0])
-    raise TypeError(
-        f"run_tools takes the whole answer from the model, not {type(response).__name__}. "
-        "For a stream, collect its pieces in a list and pass that. For a single call, use run_tool"
-    )
+    raise TypeError(not_whole(response))
 
 
 def _last(cut: bool, calls: list[Any], items: list[Any]) -> int:

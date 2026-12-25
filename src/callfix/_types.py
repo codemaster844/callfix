@@ -6,6 +6,7 @@ import dataclasses
 import datetime as dt
 import decimal
 import enum
+import functools
 import inspect
 import math
 import pathlib
@@ -61,26 +62,29 @@ def show(value: Any, limit: int = 60) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def spell(hint: Any) -> str:
-    """The type hint as short Python, such as list[str] or 'a' | 'b'."""
+def spell(hint: Any, inside: tuple[Any, ...] = ()) -> str:
+    """The type hint as short Python, such as list[str] or 'a' | 'b'. A type that is a part of itself is spelled once."""
     hint = _bare(hint)
+    if any(hint is one for one in inside):
+        return "..."
+    inside = (*inside, hint)
     if hint in (Any, inspect.Parameter.empty):
         return "Any"
     if hint in (None, type(None)):
         return "None"
     origin, args = typing.get_origin(hint), typing.get_args(hint)
     if origin in (Union, types.UnionType):
-        return " | ".join(spell(a) for a in args)
+        return " | ".join(spell(a, inside) for a in args)
     if origin is Literal:
         return _options(args)
     if isinstance(hint, type) and origin is None:
         if issubclass(hint, enum.Enum):
             return _options([m.value for m in hint])
-        if inside := fields_of(hint):
-            return "{" + ", ".join(f"{f.name}{'' if f.required else '?'}: {spell(f.hint)}" for f in inside) + "}"
+        if fields := fields_of(hint):
+            return "{" + ", ".join(f"{f.name}{'' if f.required else '?'}: {spell(f.hint, inside)}" for f in fields) + "}"
         return hint.__name__
     name = getattr(origin or hint, "__name__", str(origin or hint))
-    return name if not args else f"{name}[{', '.join('...' if a is ... else spell(a) for a in args)}]"
+    return name if not args else f"{name}[{', '.join('...' if a is ... else spell(a, inside) for a in args)}]"
 
 
 def _options(options: Any) -> str:
@@ -105,6 +109,8 @@ def _bare(hint: Any) -> Any:
 
 
 def hints_of(thing: Any) -> dict[str, Any]:
+    while isinstance(thing, functools.partial):
+        thing = thing.func
     try:
         return typing.get_type_hints(thing, include_extras=True)
     except Exception:  # A hint that can't be looked up is treated as no hint.
@@ -123,8 +129,14 @@ def fields_of(kind: Any) -> list[Field] | None:
             Field(f.name, hints.get(f.name, Any), f.default is missing and f.default_factory is missing, f.default) for f in dataclasses.fields(kind) if f.init
         ]
     if isinstance(kind, type) and isinstance(model := getattr(kind, "model_fields", None), dict):
-        return [Field(f.alias or n, f.annotation, f.is_required(), f.default) for n, f in model.items()]
+        return [Field(f.alias or n, typing.Annotated[f.annotation, f], f.is_required(), f.default) for n, f in model.items()]
     return None
+
+
+def allows_extra(kind: Any) -> bool:
+    """Whether an object of this kind takes fields that it doesn't list."""
+    config = getattr(kind, "model_config", None)
+    return kind.extra if isinstance(kind, Shape) else isinstance(config, dict) and config.get("extra") == "allow"
 
 
 def fit_fields(given: dict[str, Any], fields: list[Field], at: str, notes: list[str], extra: bool = False) -> dict[str, Any]:
@@ -187,20 +199,22 @@ def draft_fields(given: dict[str, Any], fields: list[Field], extra: bool = False
     return result | {f.name: BLANK for f in fields if f.required and f.name not in result}
 
 
-def _draft(value: Any, hint: Any) -> Any:
+def _draft(value: Any, hint: Any, depth: int = 0) -> Any:
     try:
         fit(value, hint, "", [])
         return value
     except Misfit:
         hint = _bare(hint)
+    if depth > 4:  # A type can be a list of itself.
+        return BLANK
     origin, args = typing.get_origin(hint), typing.get_args(hint)
     if origin in (Union, types.UnionType):
-        drafts = [_draft(value, a) for a in args if a not in (None, type(None))]
+        drafts = [_draft(value, a, depth + 1) for a in args if a not in (None, type(None))]
         return BLANK if any(draft is value for draft in drafts) else drafts[0]  # It fits two of them, or none.
     kind = origin or hint
     if kind in _LISTS and not (kind is tuple and args and args[-1] is not ...):
         item = args[0] if args else Any
-        return [_draft(v, item) for v in value] if isinstance(value, list) and value else [_draft(None, item)]
+        return [_draft(v, item) for v in value] if isinstance(value, list) and value else [_draft(None, item, depth + 1)]
     if isinstance(kind, type) and (inside := fields_of(kind)) is not None:
         return draft_fields(value if isinstance(value, dict) else {}, inside, isinstance(kind, Shape) and kind.extra)
     return BLANK
@@ -351,7 +365,10 @@ def _fit_list(value: Any, kind: Any, args: tuple[Any, ...], at: str, notes: list
         except Unreadable as problem:
             raise Misfit(f"{at} should be a list, but it is text that can't be read: {problem}") from None
     if not isinstance(value, (list, tuple)):
-        value = [_only_item(value, item, bool(pair), at)]
+        # A list in a list is never made from one value. A type can be a list of itself, so that would not end.
+        allowed = _not_lists(item)
+        item = Union[tuple(allowed)] if allowed else list  # noqa: UP007
+        value = [_only_item(value, item, bool(pair) or not allowed, at)]
         notes.append(f"put {at} in a list")
     if pair:
         if len(value) != len(args):
@@ -382,6 +399,15 @@ def _only_item(value: Any, item: Any, pair: bool, at: str) -> Any:
     raise Misfit(f"{at} should be a list such as [...], but you sent {show(value)}")
 
 
+def _not_lists(hint: Any) -> list[Any]:
+    """What the hint allows, other than lists."""
+    hint = _bare(hint)
+    origin = typing.get_origin(hint)
+    if origin in (Union, types.UnionType):
+        return [one for member in typing.get_args(hint) for one in _not_lists(member)]
+    return [] if (origin or hint) in _LISTS else [hint]
+
+
 def _fit_dict(value: Any, kind: Any, args: tuple[Any, ...], fields: list[Field] | None, at: str, notes: list[str]) -> Any:
     as_dict = typing.is_typeddict(kind) or isinstance(kind, Shape)
     if fields is not None and not as_dict and isinstance(value, kind):
@@ -400,9 +426,7 @@ def _fit_dict(value: Any, kind: Any, args: tuple[Any, ...], fields: list[Field] 
         fitted = {fit(k, args[0], f"{at} key", []): fit(v, args[1], f"{at}[{k!r}]", notes) for k, v in value.items()}
         same = all(k in value and value[k] is v for k, v in fitted.items())
         return value if same else fitted
-    config = getattr(kind, "model_config", None)
-    extra = kind.extra if isinstance(kind, Shape) else isinstance(config, dict) and config.get("extra") == "allow"
-    fitted = fit_fields(value, fields, f"{at}.", notes, extra)
+    fitted = fit_fields(value, fields, f"{at}.", notes, allows_extra(kind))
     if as_dict:
         return value if fitted.keys() == value.keys() and all(value[k] is v for k, v in fitted.items()) else fitted
     try:

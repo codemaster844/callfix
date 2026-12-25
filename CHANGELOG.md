@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 (2026-12-25)
+
+- `schemas_for(tools, "openai")` writes the tool descriptions to send to the model, from your functions. It also does so for OpenAI's Responses API, Anthropic, Gemini and Ollama, and it can put the descriptions of MCP tools in any of these forms.
+- Passing only a part of the answer, such as `response.choices[0].message`, or the answer in a list, now raises an error that says what to pass. Before, no tool ran and nothing was said, so the program stopped as if the model were done.
+- When one of your functions raises an error, you now see a warning with the file and line. Before, only the model was told.
+- Schemas that refer to themselves, such as nested filters, are read once. Before, one with five such references took seconds for each call, and `describe` wrote a megabyte about it.
+- A type that is a list of itself no longer ends in a `RecursionError`, and a type that holds itself, such as a tree, is described once.
+- One value is no longer put in a list inside a list.
+- Functions made with `functools.partial` work in a list of tools.
+- Clearer errors for a forgotten `await`, an async function in `run_tools`, a lambda, and a method without its object.
+
 ## 0.1.0 (2026-12-25)
 
 First release, an early version: names and messages may still change.

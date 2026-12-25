@@ -78,7 +78,7 @@ def test_a_whole_program_holds_only_known_names_and_numbers(person, store, capsy
 
 
 def test_every_name_the_code_counts_is_explained():
-    source = "".join((Path(_usage.__file__).parent / f"{name}.py").read_text("utf-8") for name in ("_answer", "_call", "_describe", "_text"))
+    source = "".join((Path(_usage.__file__).parent / f"{name}.py").read_text("utf-8") for name in ("_answer", "_call", "_describe", "_make_schema", "_text"))
     counted = re.findall(r"_tally\.(?:add|mark)\((.*)\)", source)
     names = {n for line in counted for n in re.findall(r'"(\w+)"', line)} | set(re.findall(r'\}, "(\w+)"\)', source)) | {"runs"}
     assert names == set(_usage.COUNTS)

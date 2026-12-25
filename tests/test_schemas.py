@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from callfix import find_calls, fix, run_tool, run_tools_async
+from callfix import describe, find_calls, fix, run_tool, run_tools_async
 
 PARAMETERS = {
     "type": "object",
@@ -99,7 +99,6 @@ def test_type_hints_come_first():
     "schema",
     [
         {"$ref": "#/nowhere"},
-        {"$ref": "#"},
         {"type": "array", "items": True},
         {"enum": [{"a": 1}]},
         {"enum": []},
@@ -176,3 +175,31 @@ def test_mcp_server():
     assert good["content"] == "Paris: 5 days of sun" and good.ok
     assert failed["is_error"] and "no such city" in failed["content"]
     assert refused["is_error"] and "city is missing" in refused["content"]
+
+
+def test_a_schema_that_refers_to_itself_is_quick_and_checked_at_every_level():
+    """With five references, the first version took five seconds for each call."""
+    names = [f"k{i}" for i in range(12)]
+    ref = {"$ref": "#/$defs/Filter"}
+    inner = {"type": "object", "properties": {"size": {"type": "integer"}, **{n: {"type": "array", "items": ref} for n in names}}}
+    schema = {"type": "object", "properties": {"filter": ref}, "required": ["filter"], "$defs": {"Filter": inner}}
+    checked = check(schema, filter={"k0": [{"k1": [{"size": "5"}]}]})
+    assert checked.args == {"filter": {"k0": [{"k1": [{"size": 5}]}]}}
+    assert "filter.k0[0].size should be int" in check(schema, filter={"k0": [{"size": "big"}]}).problem
+    assert len(describe([forecast], [{"name": "forecast", "input_schema": schema}])) < 1000
+
+
+@pytest.mark.parametrize("value", ["a", ["a", ["b"]], [[], [["c"]]]])
+def test_a_list_of_itself(value):
+    texts = {"anyOf": [{"type": "string"}, {"type": "array", "items": {"$ref": "#/properties/x"}}]}
+    schema = {"type": "object", "properties": {"x": texts}, "required": ["x"]}
+    assert check(schema, x=value).args == {"x": value}
+    problem = check(schema, x=[["a", 5.5]]).problem
+    assert "x[0]" in problem or "x should be" in problem
+    assert check(schema).problem.startswith("forecast was not run")
+
+
+@pytest.mark.parametrize("target", ["#/$defs/A", "#/$defs/B", "#/$defs/Missing", "#"])
+def test_references_that_lead_nowhere_allow_anything(target):
+    schema = {"type": "object", "properties": {"x": {"$ref": target}}, "$defs": {"A": {"$ref": "#/$defs/B"}, "B": {"$ref": "#/$defs/A"}}}
+    assert check(schema, x={"x": {}}).ok

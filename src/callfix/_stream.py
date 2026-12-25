@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import inspect
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from ._call import _get, has
 
 # Parts of a message that arrive whole. Other texts arrive in pieces.
 _WHOLE = {"id", "type", "role", "name", "index", "signature"}
+# What a whole answer consists of.
+_PARTS = {"text", "thinking", "tool_use", "message", "reasoning", "function_call"}
 _ENDS = {"response.completed", "response.incomplete", "response.failed"}
 # A stream without an end broke off, so its last call may be half a call.
 _BROKE_OFF = "length"
@@ -36,8 +39,27 @@ def joined(pieces: Sequence[Any]) -> Any:
         if has(piece, "message") and has(piece, "done"):
             return _ollama(pieces)
     if not pieces:
-        return {"role": "assistant", "content": None}
-    raise TypeError("run_tools takes the whole answer from the model, or a list of everything that its stream gave")
+        return {"role": "assistant", "content": []}
+    raise TypeError(not_whole(pieces[0], listed=True))
+
+
+def not_whole(thing: Any, listed: bool = False) -> str:
+    """What to pass to run_tools instead of this."""
+    kind = type(thing).__name__
+    what = f"run_tools takes the whole answer from the model, not {f'a list of {kind}' if listed else kind}. "
+    whole = "Pass the response as the provider's package gave it"
+    if inspect.isawaitable(thing):
+        return f"{what}Put await in front of the call to the model"
+    if listed and any(has(thing, part) for part in ("choices", "candidates", "output", "stop_reason")):
+        return f"{what}Pass the answer by itself, not in a list"
+    if any(has(thing, part) for part in ("tool_calls", "function", "arguments", "finish_reason", "role")) or _get(thing, "type") in _PARTS:
+        return (
+            f"{what}{whole}, not a part of it such as response.choices[0].message. "
+            "A part doesn't say whether the answer was cut off. If you do want to run a single call, use run_tool"
+        )
+    if isinstance(thing, (Iterator, AsyncIterable)) or (hasattr(thing, "__iter__") and not isinstance(thing, (str, bytes, Mapping))):
+        return f"{what}For a stream, collect its pieces in a list and pass that"
+    return f"{what}{whole}, or a list of all the pieces of a stream"
 
 
 def _add(message: dict[str, Any], piece: Any) -> None:
@@ -57,6 +79,8 @@ def _chat(pieces: Sequence[Any]) -> dict[str, Any]:
     for piece in pieces:
         usage = _get(piece, "usage") or usage
         choice = next((choice for choice in _get(piece, "choices") or [] if not _get(choice, "index")), None)
+        if _get(choice, "message") is not None and _get(choice, "delta") is None:
+            raise TypeError(not_whole(piece, listed=True))
         stop = _get(choice, "finish_reason") or stop
         delta = as_dict(_get(choice, "delta") or {})
         for part in delta.pop("tool_calls", None) or []:

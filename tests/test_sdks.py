@@ -1,8 +1,10 @@
 """The replies have to fit the types of the real packages."""
 
+from typing import Literal
+
 import pytest
 
-from callfix import run_tool
+from callfix import run_tool, schemas_for
 
 
 def add(a: int, b: int) -> int:
@@ -70,3 +72,27 @@ def test_gemini_interactions():
     reply = run_tool(steps.FunctionCallStep(id="f1", name="add", arguments=GOOD), TOOLS)
     assert steps.FunctionResultStep(**reply).result == "3"
     assert reply == {"type": "function_result", "call_id": "f1", "name": "add", "result": "3"}
+
+
+def forecast(city: str, days: int = 3, near: list[dict[str, float]] | None = None, unit: Literal["c", "f"] = "c") -> str:
+    """Get the forecast."""
+    return f"{city}, {days}"
+
+
+def test_schemas_for_fits_each_package():
+    pydantic = pytest.importorskip("pydantic")
+    chat, responses = pytest.importorskip("openai.types.chat"), pytest.importorskip("openai.types.responses")
+    anthropic, gemini, ollama = pytest.importorskip("anthropic.types"), pytest.importorskip("google.genai.types"), pytest.importorskip("ollama")
+    tools = [forecast, add]
+    for provider, kind in {"openai": chat.ChatCompletionToolParam, "responses": responses.FunctionToolParam, "anthropic": anthropic.ToolParam}.items():
+        schemas = schemas_for(tools, provider)
+        assert pydantic.TypeAdapter(list[kind]).validate_python(schemas) == schemas
+
+    declared = gemini.GenerateContentConfig(tools=schemas_for(tools, "gemini")).tools[0].function_declarations
+    assert [d.name for d in declared] == ["forecast", "add"]
+    assert declared[0].parameters_json_schema["required"] == ["city"]
+
+    for schema in schemas_for(tools, "ollama"):
+        function = ollama.Tool.model_validate(schema).function
+        assert set(function.parameters.properties) == set(schema["function"]["parameters"]["properties"])
+        assert all(p.type for p in function.parameters.properties.values())

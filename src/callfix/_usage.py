@@ -41,6 +41,7 @@ COUNTS = {
     "in_text": "programs that looked for calls in the text of an answer",
     "schemas": "programs that passed tool descriptions",
     "describe": "programs that used describe",
+    "schemas_for": "programs that used schemas_for",
     "anthropic": "programs that used the Anthropic format",
     "chat": "programs that used the OpenAI chat format",
     "responses": "programs that used the OpenAI Responses format",

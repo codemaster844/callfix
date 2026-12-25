@@ -24,4 +24,6 @@ messages += new
 - If the program needs to look at each call, use `reply = run_tool(call, tools)` for one item of `message.tool_calls`, one `tool_use` block, one `function_call` item or one Gemini part. `reply` is the finished message or block, with `reply.ok`, `reply.value`, `reply.error` and `reply.fixes`. For Anthropic, send all the replies of one answer in one user message.
 - To ask a person first: `checked = fix(call, tools)`, then `checked.ok`, `checked.name`, `checked.args`, `checked.problem`, `checked.run()`.
 - `callfix usage on` is for the person to run, not for you. It asks for their own yes.
-- It doesn't make JSON schemas and doesn't call the model. Leave that code as it is.
+- To write the schemas too: `schemas = schemas_for(tools, "openai")`, or `"responses"`, `"anthropic"`, `"gemini"`, `"ollama"`. Pass them as `tools=schemas`, for Gemini as `config={"tools": schemas}`. Schemas that the program already has can stay. MCP tools: `schemas_for(tools, "anthropic", found)`, where `found` is what `list_tools()` gave.
+- Pass `response` itself, never `response.choices[0].message` or `response.content`. Only the whole answer says whether it was cut off.
+- It doesn't call the model. Leave that code as it is.

@@ -210,7 +210,7 @@ def test_gemini():
 
 def test_something_else():
     for wrong in ([{"type": "text", "text": "Hi"}], [1], [{"role": "user", "content": "Hi"}]):
-        with pytest.raises(TypeError, match="stream"):
+        with pytest.raises(TypeError, match="takes the whole answer"):
             run_tools(wrong, TOOLS)
     with pytest.raises(TypeError, match="collect its pieces in a list"):
         run_tools(iter(chat()), TOOLS)
