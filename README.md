@@ -181,7 +181,7 @@ The forms in which models write a call as text come from the models' own templat
 
 Big hosted models rarely break a call on questions as simple as these, so there you will mostly notice that a failing tool no longer stops your program. Repairs matter more with small models. The replies were checked against the OpenAI, Anthropic, Ollama and Google Gen AI packages, and the MCP tools against a server made with the MCP package. It has not been run against the hosted services of OpenAI, Anthropic or Google yet.
 
-Two small models did real tasks with seven tools, on a Mac with Ollama. Each way got 96 tries, and [a script](https://github.com/codemaster844/callfix/blob/main/benchmarks/small_models.py) checked what the tools were really asked to do:
+Two small models did real tasks with seven tools, on a Mac with Ollama and with their thinking step off. Each way got 96 tries, and [a script](https://github.com/codemaster844/callfix/blob/main/benchmarks/small_models.py) checked what the tools were really asked to do:
 
 | Tries that ended right, of 96 | Qwen3 1.7B | Qwen3 0.6B |
 | --- | --- | --- |
