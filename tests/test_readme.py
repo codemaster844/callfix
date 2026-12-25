@@ -7,7 +7,8 @@ from pathlib import Path
 
 import callfix
 
-README = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+ROOT = Path(__file__).parent.parent
+README = (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def get_weather(city: str, days: int = 3) -> str:
@@ -30,8 +31,9 @@ def row(start):
 def test_the_code_is_python_and_uses_names_that_exist():
     blocks = re.findall(r"```python\n(.*?)```", README, re.DOTALL)
     assert len(blocks) >= 5
-    for block in blocks:
-        for node in ast.walk(compile(block, "README.md", "exec", ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)):
+    programs = [file.read_text(encoding="utf-8") for folder in ("examples", "benchmarks") for file in (ROOT / folder).glob("*.py")]
+    for code in blocks + programs:
+        for node in ast.walk(compile(code, "README.md", "exec", ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)):
             if isinstance(node, ast.ImportFrom) and node.module == "callfix":
                 assert all(name.name in callfix.__all__ for name in node.names)
 

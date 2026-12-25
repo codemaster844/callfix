@@ -42,6 +42,26 @@ get_weather was not run, because the call has a problem:
 Call it again with arguments of this form, and fill in every "...": {"days": 5, "city": "..."}
 ```
 
+## Try it for free
+
+[This small agent](https://github.com/codemaster844/callfix/blob/main/examples/local_agent.py) answers questions about the files in a folder. It runs on your own computer with [Ollama](https://ollama.com), so it costs nothing. Here the model got its first call wrong, and put it right when it saw the message:
+
+```
+$ python local_agent.py "Which port is in the config file?"
+  list_files: list_files was not run, because the call has a problem: - path isn't an argument Call it again as: list_files()
+  list_files: {"config.json": 31, "notes.txt": 33, "numbers.txt": 1892}
+  read_file: {"name": "demo", "port": 8080}
+The config file contains the port number **8080**.
+```
+
+The model is a small one, so it doesn't get every question right.
+
+## Do you need it?
+
+- **You have your own loop** that calls a model and runs its tools, or a coding agent wrote one for you: yes, callfix is made for that.
+- **You use a framework** such as LangChain or Pydantic AI: probably not. It runs the tools for you.
+- **You repair the JSON already**, with a package such as json-repair: that fixes the text of the arguments. callfix also looks at the tool's name, at the names and types of the arguments, and at whether the answer was cut off. Then it writes the reply to the model.
+
 ## With your provider
 
 `run_tools` takes the model's whole answer. It returns the model's own message and the results, in the form and order that provider expects:
@@ -169,7 +189,7 @@ Two small models did real tasks with seven tools, on a Mac with Ollama. Each way
 | `run_tools` | 94 | 68 |
 | `run_tools` with `describe` | 94 | 65 |
 
-These are 12 simple tasks, tried 8 times each, so your own numbers will differ. Jobs that need several steps are much harder for models of this size: the bigger one got 8 to 14 of 28 tries right, depending on the settings.
+These are 12 simple tasks, tried 8 times each, so your own numbers will differ. Jobs that need several steps are much harder for models of this size, and there callfix made less difference: the bigger one got 8 of 28 right with a plain loop, 8 with `run_tools`, and 14 with `describe` and the `stop` setting above.
 
 The wording of the messages was tested too. In another round of tasks, the two models made 51 calls that callfix could not repair. With the error text of Pydantic and "Fix the errors and try again", they corrected 2 of them. With callfix's message, which shows the model its own call with the wrong parts left blank, they corrected 34. A big model may do well with either.
 
