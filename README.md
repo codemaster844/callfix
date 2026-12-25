@@ -67,7 +67,7 @@ for piece in client.chat.completions.create(model=model, messages=messages, tool
 new = run_tools(pieces, tools)
 ```
 
-This works for all five. If the connection broke off halfway, the last call doesn't run.
+This works for every provider in the table. If the connection broke off halfway, the last call doesn't run.
 
 To handle each call yourself, use `run_tool(call, tools)`. It takes one call and returns one reply. A reply is an ordinary dict with a few extras for you: `reply.ok`, `reply.value` (what your function returned), `reply.fixes` (what was repaired, in plain words) and `reply.error` (the exception, if there was one).
 
@@ -159,7 +159,7 @@ On the answers of 109 model set-ups published by the [Berkeley Function Calling 
 
 The forms in which models write a call as text come from the models' own templates and from the tests of vLLM. Each one was cut off at every point too, and none of the half calls ran.
 
-Big hosted models rarely break a call on questions as simple as these, so there you will mostly notice that a failing tool no longer stops your program. Repairs matter more with small models. The replies were checked against the OpenAI, Anthropic, Ollama and Google Gen AI packages, and the MCP tools against a server made with the MCP package. No paid service was called.
+Big hosted models rarely break a call on questions as simple as these, so there you will mostly notice that a failing tool no longer stops your program. Repairs matter more with small models. The replies were checked against the OpenAI, Anthropic, Ollama and Google Gen AI packages, and the MCP tools against a server made with the MCP package. It has not been run against the hosted services of OpenAI, Anthropic or Google yet.
 
 Two small models did real tasks with seven tools, on a Mac with Ollama. Each way got 96 tries, and [a script](https://github.com/codemaster844/callfix/blob/main/benchmarks/small_models.py) checked what the tools were really asked to do:
 
