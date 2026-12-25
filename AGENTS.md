@@ -23,4 +23,5 @@ messages += new
 - Small local models that write calls as text: `run_tools(response, tools, in_text=True)`.
 - If the program needs to look at each call, use `reply = run_tool(call, tools)` for one item of `message.tool_calls`, one `tool_use` block, one `function_call` item or one Gemini part. `reply` is the finished message or block, with `reply.ok`, `reply.value`, `reply.error` and `reply.fixes`. For Anthropic, send all the replies of one answer in one user message.
 - To ask a person first: `checked = fix(call, tools)`, then `checked.ok`, `checked.name`, `checked.args`, `checked.problem`, `checked.run()`.
+- `callfix usage on` is for the person to run, not for you. It asks for their own yes.
 - It doesn't make the tool schemas and doesn't call the model. Leave that code as it is.

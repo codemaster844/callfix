@@ -10,6 +10,7 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NamedTuple
 
+from . import _tally
 from ._json import CutOff, Unreadable, read
 from ._names import LONGEST, plain
 from ._schema import fields_by_tool
@@ -61,10 +62,15 @@ class Checked:
         return self.function(*first, **args)
 
 
+class _Half(Misfit):
+    """The arguments were cut off."""
+
+
 class _Call(NamedTuple):
     name: str
     args: Any
     shape: Callable[[str, bool], dict[str, Any]]
+    format: str = ""
 
 
 def run_tool(call: Any, tools: Tools, schemas: Schemas = None) -> Reply:
@@ -111,21 +117,27 @@ def fix(call: Any, tools: Tools, schemas: Schemas = None) -> Checked:
     opened, by_name = _open(call), _by_name(tools)
     fixes: list[str] = []
     name = _find(opened.name, by_name)
+    if schemas:
+        _tally.mark("schemas")
     if name is None:
+        _tally.add("calls", "unknown_tool")
         return Checked(str(opened.name)[:LONGEST], {}, None, fixes, _no_such_tool(opened.name, by_name))
     if name != opened.name:
         fixes.append(f"read the tool name {opened.name!r} as {name!r}")
     function = by_name[name]
     if _get(call, "status") == "incomplete":
+        _tally.add("calls", "cut_off")
         return Checked(name, {}, function, [], cut_off(name))
     fields, extra = _fields(function, fields_by_tool(schemas).get(name))
     try:
         args = fit_fields(_read_args(opened.args, fields, fixes), fields, "", fixes, extra)
     except Misfit as misfit:
+        _tally.add("calls", "cut_off" if isinstance(misfit, _Half) else "sent_back")
         lines = "\n".join(f"- {p}" for p in misfit.problems)
         usage = f"{name}({', '.join(_usage(f) for f in fields)}{', ...' if extra else ''})"
         problem = f"{name} was not run, because the call has a problem:\n{lines}\nCall it again as: {usage}"
         return Checked(name, {}, function, [], problem)
+    _tally.add("calls", *(["repaired"] if fixes else []))
     for line in fixes:
         log.info("%s: %s", name, line)
     return Checked(name, args, function, fixes, None)
@@ -225,7 +237,7 @@ def _read_args(args: Any, fields: list[Field], notes: list[str]) -> dict[str, An
         try:
             args, repaired = read(args)
         except CutOff as problem:
-            raise Misfit(
+            raise _Half(
                 f"the arguments were cut off, because {problem}: ...{args[-40:]!r}. Send the whole call again. If it is long, do the work in smaller parts"
             ) from None
         except Unreadable as problem:
@@ -271,18 +283,18 @@ def _open(call: Any) -> _Call:
     if has(function, "name"):
         name, args = _get(function, "name"), _get(function, "arguments")
         if id is None:  # Ollama
-            return _Call(name, args, lambda text, ok: {"role": "tool", "tool_name": name, "content": text})
-        return _Call(name, args, lambda text, ok: {"role": "tool", "tool_call_id": id, "content": text})
+            return _Call(name, args, lambda text, ok: {"role": "tool", "tool_name": name, "content": text}, "ollama")
+        return _Call(name, args, lambda text, ok: {"role": "tool", "tool_call_id": id, "content": text}, "chat")
     name = _get(call, "name")
     if kind == "tool_use":  # Anthropic
         result = {"type": "tool_result", "tool_use_id": id}
-        return _Call(name, _get(call, "input"), lambda text, ok: {**result, "content": text, **({} if ok else {"is_error": True})})
+        return _Call(name, _get(call, "input"), lambda text, ok: {**result, "content": text, **({} if ok else {"is_error": True})}, "anthropic")
     if kind == "function_call" and (call_id := _get(call, "call_id")) is not None:  # OpenAI, the Responses API
         output = {"type": "function_call_output", "call_id": call_id}
-        return _Call(name, _get(call, "arguments"), lambda text, ok: {**output, "output": text})
+        return _Call(name, _get(call, "arguments"), lambda text, ok: {**output, "output": text}, "responses")
     if kind == "function_call" and id is not None:  # Gemini, the Interactions API
         output = {"type": "function_result", "call_id": id, "name": name}
-        return _Call(name, _get(call, "arguments"), lambda text, ok: {**output, "result": text, **({} if ok else {"is_error": True})})
+        return _Call(name, _get(call, "arguments"), lambda text, ok: {**output, "result": text, **({} if ok else {"is_error": True})}, "gemini")
     if isinstance(name, str):
         given = [a for a in ("arguments", "args", "parameters", "input") if _get(call, a) is not None]
         args = _get(call, given[0]) if given else None
@@ -298,7 +310,7 @@ def _open(call: Any) -> _Call:
 def _gemini(call: Any) -> _Call:
     id, name = _get(call, "id"), _get(call, "name")
     back = {"name": name} if id is None else {"id": id, "name": name}
-    return _Call(name, _get(call, "args"), lambda text, ok: {"function_response": {**back, "response": {"result" if ok else "error": text}}})
+    return _Call(name, _get(call, "args"), lambda text, ok: {"function_response": {**back, "response": {"result" if ok else "error": text}}}, "gemini")
 
 
 def _reply(opened: _Call, checked: Checked, value: Any = None, text: str = "", error: Exception | None = None) -> Reply:
@@ -307,6 +319,9 @@ def _reply(opened: _Call, checked: Checked, value: Any = None, text: str = "", e
         text = checked.problem
     elif error is not None:
         text = f"{checked.name} failed with {type(error).__name__}: {_message(error)}"
+    _tally.mark(opened.format)
+    if checked.ok and not ok:
+        _tally.add("tool_failed")
     text = text.encode("utf-8", "replace").decode("utf-8")  # Half a character would break the next request.
     reply = Reply(opened.shape(text, ok))
     if ok and "tool_use_id" in reply and _is_content(value):

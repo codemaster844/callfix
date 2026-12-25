@@ -28,6 +28,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.scripts]
+callfix = "callfix.__main__:main"
+
 [project.urls]
 Homepage = "https://github.com/codemaster844/callfix"
 Issues = "https://github.com/codemaster844/callfix/issues"
@@ -67,6 +70,7 @@ extend-ignore = ["BLE001"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S", "B", "PLR"]
+"src/callfix/_usage.py" = ["S110"]
 
 [tool.mypy]
 strict = true

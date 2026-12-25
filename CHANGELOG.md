@@ -9,4 +9,5 @@ First release, an early version: names and messages may still change.
 - Never runs a call that was cut off, also when the provider hands it over looking whole.
 - Takes tool descriptions (JSON schemas) for functions without type hints, and works with MCP tools.
 - `fix` checks a call without running it.
+- Usage counts, off unless you turn them on with `callfix usage on`. Nothing is sent: there is nowhere to send it yet.
 - `find_calls` finds calls that a small model wrote as text.

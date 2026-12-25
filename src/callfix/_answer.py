@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
+from . import _tally
 from ._call import Checked, Reply, Schemas, Tools, _by_name, _get, _open, _read_args, _reply, cut_off, has, log, run_tool, run_tool_async
 from ._names import LONGEST
 from ._text import find_calls
@@ -56,6 +57,7 @@ async def run_tools_async(response: Any, tools: Tools, schemas: Schemas = None, 
 
 
 def _refuse(call: Any) -> Reply:
+    _tally.add("calls", "cut_off")
     opened = _open(call)
     name = str(opened.name)[:LONGEST]
     log.warning("%s was not run, because the answer was cut off. If this happens often, raise the limit on its length.", name)
@@ -63,6 +65,7 @@ def _refuse(call: Any) -> Reply:
 
 
 def _read(response: Any, find: Find) -> _Answer:
+    _tally.mark("whole_answer")
     if has(response, "choices"):  # OpenAI chat, and the many services that copy it
         choice = (_get(response, "choices") or [None])[0]
         return _from_chat(_get(choice, "message"), _get(choice, "finish_reason"), find, True)
@@ -108,6 +111,7 @@ def _from_gemini(candidate: Any) -> _Answer:
     stop = str(getattr(stop, "value", stop)).lower()
     if stop == "malformed_function_call" and not calls:
         # Gemini leaves out a call it can't read. Without this, the answer looks final and is empty.
+        _tally.add("calls", "sent_back")
         log.warning("Gemini made a call that it could not read itself, so the model is asked to send it again.")
         return _Answer([], 0, lambda replies: [{"role": "user", "parts": [{"text": _MALFORMED}]}])
     return _Answer(calls, _last(stop in _CUT, calls, parts), lambda replies: [content, {"role": "user", "parts": replies}] if replies else [])

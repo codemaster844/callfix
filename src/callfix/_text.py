@@ -7,6 +7,7 @@ import re
 import warnings
 from typing import Any
 
+from . import _tally
 from ._call import Schemas, Tools, _by_name, _fields, _find
 from ._json import Unreadable, read_all
 from ._schema import fields_by_tool
@@ -33,6 +34,7 @@ def find_calls(text: str, tools: Tools, schemas: Schemas = None) -> list[dict[st
     """
     if not isinstance(text, str):
         return []
+    _tally.mark("in_text")
     if thinking := _THINKING.match(text):
         text = text[thinking.end() :]
     by_name, described = _by_name(tools), fields_by_tool(schemas)

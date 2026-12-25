@@ -128,6 +128,12 @@ On the answers of 109 model set-ups published by the [Berkeley Function Calling 
 
 Big hosted models rarely break a call on questions as simple as these, so there you will mostly notice that a failing tool no longer stops your program. Repairs matter more with small models. The replies were checked against the OpenAI, Anthropic, Ollama and Google Gen AI packages, and the MCP tools against a server made with the MCP package, but not with live calls to a model.
 
+## Usage counts
+
+callfix can count which of its features you use. This is off unless you turn it on with `callfix usage on`, and nothing is sent yet, because there is nowhere to send it.
+
+`callfix usage` shows every name it would count and the exact report. It holds whole numbers, the versions of callfix and Python, and your system, such as Windows. It never holds the names of your tools, their arguments or results, prompts, answers, keys or an ID. `callfix usage off` deletes everything, and `DO_NOT_TRACK=1` keeps it off.
+
 ## Good to know
 
 - Only calls to your own functions are run. Other things a provider can ask for, such as a click on a screen, are left to you.
