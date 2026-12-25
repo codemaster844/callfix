@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import uuid
 from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
@@ -14,11 +13,20 @@ from ._names import LONGEST
 from ._text import find_calls, search
 from ._types import Misfit
 
+# What a message has besides the words and calls for the user.
+_NOT_SAID = {"role", "id", "type", "status", "phase", "thinking", "reasoning", "reasoning_content", "reasoning_details"}
+# An answer that is really empty still takes a few tokens.
+_NEARLY_NOTHING = 10
+
 # Why an answer stopped, when the last call in it may be incomplete.
 _CUT = {"length", "max_tokens", "model_context_window_exceeded", "server_timeout", "content_filter", "error"}
 
 _MALFORMED = "Nothing was run, because your tool call could not be read. Send it again. If it is long, do the work in smaller parts."
-
+_LOST = (
+    "Your last answer arrived empty. If you called a tool, nothing was run, because the call was not valid JSON or had a wrong name. "
+    'Call it again, and write every " inside a text as \\" and every new line as \\n. If you are done, answer in words.'
+)
+_CUT_EMPTY = "Your last answer was cut off before anything arrived, and nothing was run. Do the work in smaller parts, or give a shorter answer."
 
 Find = Callable[[Any], list[dict[str, Any]]]
 
@@ -35,13 +43,13 @@ def run_tools(response: Any, tools: Tools, schemas: Schemas = None, *, in_text: 
     response: the whole answer, as OpenAI, Anthropic, Gemini or Ollama gives it, not a stream.
     tools: your functions, as a list or as a dict of name to function.
     schemas: the tool descriptions you send to the model. Only needed if your functions have no type hints.
-    in_text: also look for calls that a small model wrote in its text.
+    in_text: also run calls that a model wrote in its text, for example because of describe(tools).
 
     The list holds the model's own message and the results, in the order the provider wants. It is
     empty when the model asked for no tool, which means that its answer is final.
     """
     tools, schemas = _by_name(tools), list(schemas or ())
-    answer = _read(response, lambda text: _in_text(text, tools, schemas, in_text))
+    answer = _read_all(response, lambda text: _in_text(text, tools, schemas, in_text))
     whole = len(answer.calls) - answer.refused
     replies = [run_tool(call, tools, schemas) for call in answer.calls[:whole]]
     return answer.messages(replies + [_refuse(call) for call in answer.calls[whole:]])
@@ -50,7 +58,7 @@ def run_tools(response: Any, tools: Tools, schemas: Schemas = None, *, in_text: 
 async def run_tools_async(response: Any, tools: Tools, schemas: Schemas = None, *, in_text: bool = False) -> list[Any]:
     """The same as run_tools, for async functions. The tools of one answer run at the same time."""
     tools, schemas = _by_name(tools), list(schemas or ())
-    answer = _read(response, lambda text: _in_text(text, tools, schemas, in_text))
+    answer = _read_all(response, lambda text: _in_text(text, tools, schemas, in_text))
     whole = len(answer.calls) - answer.refused
     replies = await asyncio.gather(*(run_tool_async(call, tools, schemas) for call in answer.calls[:whole]))
     return answer.messages([*replies, *(_refuse(call) for call in answer.calls[whole:])])
@@ -72,16 +80,55 @@ def _refuse(call: Any) -> Reply:
     return _reply(opened, Checked(name, {}, None, [], cut_off(name)))
 
 
+def _read_all(response: Any, find: Find) -> _Answer:
+    answer = _read(response, find)
+    if answer.calls or not (lost := _lost(response)):
+        return answer
+    _tally.add("calls", "sent_back")
+    log.warning("The model's answer arrived empty, though it wrote something. A broken tool call may be lost, so the model is asked to send it again.")
+    return _Answer([], 0, lambda replies: [{"role": "user", "content": lost}])
+
+
+def _lost(response: Any) -> str | None:
+    """What to tell a model that wrote something which isn't in its answer. Ollama leaves out a call that it can't read, without a word."""
+    usage = _get(response, "usage")
+    written = _get(response, "eval_count") or _get(usage, "completion_tokens") or _get(usage, "output_tokens")
+    details = _get(usage, "completion_tokens_details") or _get(usage, "output_tokens_details")
+    thought = _get(details, "reasoning_tokens")
+    if not isinstance(written, int) or written - (thought if isinstance(thought, int) else 0) <= _NEARLY_NOTHING:
+        return None
+    choices = _get(response, "choices")
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    message = _get(choice, "message") if choice is not None else _get(response, "message")
+    stop = _get(response, "stop_reason") or _get(choice, "finish_reason") or _get(response, "done_reason")
+    if stop in ("refusal", "content_filter"):
+        return None
+    parts = [message] if message is not None else _get(response, "content") or _get(response, "output") or []
+    if not all(_says_nothing(part) for part in parts):
+        return None
+    return _CUT_EMPTY if stop in _CUT or _get(response, "status") == "incomplete" else _LOST
+
+
+def _says_nothing(part: Any) -> bool:
+    """Whether a message, or a part of one, holds nothing but thoughts."""
+    if _get(part, "type") in ("thinking", "redacted_thinking", "reasoning"):
+        return True
+    fields = {key: value for key, value in _as_dict(part).items() if key not in _NOT_SAID}
+    if isinstance(content := fields.get("content"), list):
+        return all(_says_nothing(piece) for piece in content)
+    return not any(value.strip() if isinstance(value, str) else value for value in fields.values())
+
+
 def _read(response: Any, find: Find) -> _Answer:
     _tally.mark("whole_answer")
     if has(response, "choices"):  # OpenAI chat, and the many services that copy it
         choice = (_get(response, "choices") or [None])[0]
-        return _from_chat(_get(choice, "message"), _get(choice, "finish_reason"), find, True)
+        return _from_chat(_get(choice, "message"), _get(choice, "finish_reason"), find)
     if _get(response, "message") is not None:  # Ollama
-        return _from_chat(_get(response, "message"), _get(response, "done_reason"), find, False)
+        return _from_chat(_get(response, "message"), _get(response, "done_reason"), find)
     content, stop = _get(response, "content"), _get(response, "stop_reason")
-    if isinstance(content, list) and _get(response, "role") == "assistant":  # Anthropic
-        return _from_anthropic(content, stop)
+    if (isinstance(content, list) or content is None) and _get(response, "role") == "assistant":  # Anthropic
+        return _from_anthropic(content or [], stop)
     if isinstance(output := _get(response, "output"), list):  # OpenAI, the Responses API
         calls = [item for item in output if _get(item, "type") == "function_call"]
         cut = _get(response, "status") == "incomplete"
@@ -125,19 +172,23 @@ def _from_gemini(candidate: Any) -> _Answer:
     return _Answer(calls, _last(stop in _CUT, calls, parts), lambda replies: [content, {"role": "user", "parts": replies}] if replies else [])
 
 
-def _from_chat(message: Any, stop: Any, find: Find, openai: bool) -> _Answer:
+def _from_chat(message: Any, stop: Any, find: Find) -> _Answer:
     asked = list(_get(message, "tool_calls") or [])
     calls = [call for call in asked if has(_get(call, "function"), "name")]
     found = [] if asked else find(_get(message, "content"))
     if found:
-        # Written as real calls, so that the results have something to answer, and the model sees how it is done.
-        calls = asked = [_written_call(call) if openai else {"function": call} for call in found]
-    said = {"role": "assistant", "content": "", "tool_calls": asked} if found else message
+        return _Answer(found, _last(stop in _CUT, found, found), lambda replies: [message, _in_words(replies)])
+    said = message
     if any(_unreadable(_get(call, "function")) for call in calls):
         new = [_as_dict(call) for call in asked]
         new = [{**call, "function": _as_dict(_with_json(call["function"]))} if "function" in call else call for call in new]
         said = {**_as_dict(said), "tool_calls": new}
     return _Answer(calls, _last(stop in _CUT, calls, asked), lambda replies: [said, *replies] if replies else [])
+
+
+def _in_words(replies: list[Reply]) -> dict[str, Any]:
+    """The results as a message from the user, because a model that writes calls as text may have no other place for them."""
+    return {"role": "user", "content": "\n".join(f"<tool_response>\n{reply.text}\n</tool_response>" for reply in replies)}
 
 
 def _unreadable(function: Any) -> bool:
@@ -146,12 +197,6 @@ def _unreadable(function: Any) -> bool:
         return isinstance(args, str) and not isinstance(json.loads(args), dict)
     except (ValueError, RecursionError):
         return True
-
-
-def _written_call(call: dict[str, Any]) -> dict[str, Any]:
-    args = call["arguments"]
-    function = {**call, "arguments": args if isinstance(args, str) else json.dumps(args, default=str)}
-    return {"id": f"call_{uuid.uuid4().hex[:12]}", "type": "function", "function": function}
 
 
 def _with_json(function: Any) -> Any:

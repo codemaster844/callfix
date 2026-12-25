@@ -127,11 +127,46 @@ def test_all_problems_are_reported_at_once():
     assert problem.splitlines() == [
         "get_weather was not run, because the call has a problem:",
         "- colour isn't an argument",
-        "- city is missing",
+        "- city is missing; it should be str",
         "- days should be int, but you sent 'soon'",
         "- unit should be one of 'celsius' | 'fahrenheit', but you sent 'kelvin'",
         "Call it again as: get_weather(city: str, days: int = 3, unit: 'celsius' | 'fahrenheit' = 'celsius')",
     ]
+
+
+def again(function, args):
+    """The arguments that the message shows to the model."""
+    line = ask(function, args).problem.splitlines()[-1]
+    assert line.startswith("Call it again with arguments of this form")
+    assert ("fill in every" in line) == ('"..."' in line)
+    return json.loads(line[line.index("{") :])
+
+
+def test_the_model_sees_its_own_call_with_the_wrong_parts_left_blank():
+    class Item(TypedDict):
+        product: str
+        quantity: int
+
+    def order(items: list[Item], street: str, guests: list[str] | None = None, express: bool = False): ...
+
+    items = [{"title": "lamp", "quantity": 2}, {"title": "bulb", "quantity": "6"}]
+    assert again(order, {"items": items, "street": "12 Hill St", "express": True}) == {
+        "items": [{"quantity": 2, "product": "..."}, {"quantity": "6", "product": "..."}],
+        "street": "12 Hill St",
+        "express": True,
+    }
+    good = {"items": [{"product": "lamp", "quantity": 1}], "street": "x"}
+    assert again(order, {**good, "guests": {"Ann": "host"}}) == {**good, "guests": ["..."]}
+    assert again(order, {**good, "guests": [{"name": "Ann"}, "Ben"]}) == {**good, "guests": ["...", "Ben"]}
+    assert again(order, {**good, "colour": "red"}) == good
+    assert again(order, {"Street": "x"}) == {"street": "x", "items": "..."}
+
+
+def test_a_long_call_is_not_shown_again():
+    def write(path: str, content: str): ...
+
+    problem = ask(write, {"content": "x" * 2000}).problem
+    assert problem.endswith("Call it again as: write(path: str, content: str)") and len(problem) < 200
 
 
 @pytest.mark.parametrize(
@@ -294,7 +329,7 @@ def test_types_json_does_not_have(hint, value, expected):
     ],
 )
 def test_more_than_one_reading_is_refused(hint, value):
-    assert "Call it again as: tool(x: " in refused(hint, value)
+    assert "Call it again " in refused(hint, value)
 
 
 def test_pydantic_models():

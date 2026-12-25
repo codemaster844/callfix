@@ -88,10 +88,10 @@ def test_openai_chat_calls_in_text(caplog):
     assert run_tools(chat([], "stop", "I will add."), TOOLS) == [] and not caplog.records
     assert run_tools(chat([], "stop", text), TOOLS) == []
     assert "in_text=True" in caplog.text
-    said, reply = run_tools(chat([], "stop", text), TOOLS, in_text=True)
-    call = said["tool_calls"][0]
-    assert call["type"] == "function" and json.loads(call["function"]["arguments"]) == {"a": 1, "b": 2}
-    assert reply == {"role": "tool", "tool_call_id": call["id"], "content": "3"}
+    response = chat([], "stop", text + text.replace("1", "5"))
+    said, reply = run_tools(response, TOOLS, in_text=True)
+    assert said is response.choices[0].message
+    assert reply == {"role": "user", "content": "<tool_response>\n3\n</tool_response>\n<tool_response>\n7\n</tool_response>"}
     assert run_tools(chat([], "stop", "Just text"), TOOLS, in_text=True) == []
 
 
@@ -189,7 +189,7 @@ def test_ollama():
     assert not run_tools(response, TOOLS)[1].ok
     written = ollama.ChatResponse(model="m", message={"role": "assistant", "content": '{"name": "add", "arguments": {"a": 1, "b": 2}}'})
     said, reply = run_tools(written, TOOLS, in_text=True)
-    assert ollama.Message(**said).tool_calls[0].function.arguments == {"a": 1, "b": 2} and reply["content"] == "3"
+    assert said is written.message and "\n3\n" in reply["content"]
 
 
 def gemini(parts, stop="STOP"):
@@ -265,3 +265,52 @@ def test_tools_and_schemas_can_be_iterators():
 
     schema = {"type": "function", "function": {"name": "loose", "parameters": {"type": "object", "properties": {"n": {"type": "integer"}}}}}
     assert [m["content"] for m in run_tools(response, iter([loose]), iter([schema]))[1:]] == ["[1]", "[2]"]
+
+
+THOUGHTS = {"thinking": "I should add.", "content": ""}
+EMPTY = {
+    "ollama": {"message": {"role": "assistant", "content": ""}, "done_reason": "stop", "eval_count": 37},
+    "ollama, thinking": {"message": {"role": "assistant", **THOUGHTS}, "done_reason": "stop", "eval_count": 127},
+    "openai": {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}], "usage": {"completion_tokens": 37}},
+    "responses": {"output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": ""}]}], "usage": {"output_tokens": 37}},
+    "responses, nothing": {"output": [], "usage": {"output_tokens": 37}},
+    "anthropic from ollama": {"role": "assistant", "content": None, "stop_reason": "end_turn", "usage": {"output_tokens": 37}},
+    "anthropic": {"role": "assistant", "content": [], "stop_reason": "end_turn", "usage": {"output_tokens": 37}},
+}
+
+
+@pytest.mark.parametrize("kind", EMPTY)
+def test_a_lost_call_is_asked_for_again(kind, caplog):
+    (message,) = run_tools(EMPTY[kind], TOOLS)
+    assert message["role"] == "user" and "nothing was run" in message["content"]
+    assert "arrived empty" in caplog.text
+
+
+@pytest.mark.parametrize("kind", EMPTY)
+def test_an_answer_that_is_empty_on_purpose_is_final(kind):
+    few = {**EMPTY[kind], **({"eval_count": 2} if kind.startswith("ollama") else {"usage": {"completion_tokens": 3, "output_tokens": 3}})}
+    assert run_tools(few, TOOLS) == []
+
+
+def test_other_answers_without_text_are_final():
+    def openai(usage=None, stop="stop", **message):
+        return {"choices": [{"message": {"role": "assistant", "content": None, **message}, "finish_reason": stop}], "usage": usage or {"completion_tokens": 90}}
+
+    assert run_tools(openai(audio={"id": "a", "data": "xx"}), TOOLS) == []
+    assert run_tools(openai(refusal="I can't."), TOOLS) == []
+    assert run_tools(openai(stop="content_filter"), TOOLS) == []
+    assert run_tools(openai({"completion_tokens": 90, "completion_tokens_details": {"reasoning_tokens": 88}}), TOOLS) == []
+    assert run_tools({**EMPTY["anthropic"], "stop_reason": "refusal"}, TOOLS) == []
+    searched = {"output": [{"type": "web_search_call", "action": {"query": "x"}, "status": "completed"}], "usage": {"output_tokens": 50}}
+    assert run_tools(searched, TOOLS) == []
+
+
+def test_an_answer_cut_off_before_anything_arrived():
+    (message,) = run_tools({**EMPTY["ollama"], "done_reason": "length"}, TOOLS)
+    assert "cut off" in message["content"]
+
+
+def test_a_broken_call_in_text():
+    text = '<tool_call>{"name": "add", "arguments": {"a": 1, "b": ]}}</tool_call>'
+    said, reply = run_tools({"message": {"role": "assistant", "content": text}, "done_reason": "stop"}, TOOLS, in_text=True)
+    assert said["content"] == text and "valid JSON" in reply["content"]

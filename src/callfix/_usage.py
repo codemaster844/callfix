@@ -37,6 +37,7 @@ COUNTS = {
     "whole_answer": "programs that used run_tools",
     "in_text": "programs that looked for calls in the text of an answer",
     "schemas": "programs that passed tool descriptions",
+    "describe": "programs that used describe",
     "anthropic": "programs that used the Anthropic format",
     "chat": "programs that used the OpenAI chat format",
     "responses": "programs that used the OpenAI Responses format",

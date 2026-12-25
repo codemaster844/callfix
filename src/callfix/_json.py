@@ -21,7 +21,7 @@ _WORD = re.compile(r"[A-Za-z_$][\w$-]*")
 _SPACE = re.compile(r"(?:\s+|//[^\n]*(?:\n|$)|/\*.*?\*/)*", re.DOTALL)
 _ESCAPES = {'"': '"', "'": "'", "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 _FENCE = re.compile(r"\s*```[\w-]*[ \t]*\n")
-_TAIL = re.compile(r"(?:\s|[}\]]|```|</?[\w|]+>)*")
+_TAIL = re.compile(r"(?:\s|[}\].;]|```|</?[\w|]+>)*")
 _DEEPEST = 100
 
 
@@ -68,7 +68,7 @@ class _Reader:
         self.at = match.end() if match else self.at
 
     def finished(self) -> bool:
-        """Whether nothing is left but spaces, comments, closing brackets and tags."""
+        """Whether nothing is left but spaces, comments, closing brackets, a full stop and tags."""
         self.skip()
         return bool(_TAIL.fullmatch(self.text, self.at))
 

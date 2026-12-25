@@ -126,3 +126,8 @@ def test_numbers_and_calls_without_arguments():
     assert find_calls('<tool_call>write</tool_call> {"arguments": {"path": "a"}}', [write]) == []
     glm = "<tool_call>write<arg_key>path</arg_key><arg_value>5</arg_value><arg_key>times</arg_key><arg_value>3</arg_value></tool_call>"
     assert fix(find_calls(glm, [write])[0], [write]).args == {"path": "5", "times": 3}
+
+
+def test_a_full_stop_after_a_call():
+    (call,) = find_calls('<tool_call>{"name": "write", "arguments": {"path": "a"}}.', [write])
+    assert fix(call, [write]).ok

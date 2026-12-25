@@ -14,7 +14,10 @@ from . import _tally
 from ._json import CutOff, Unreadable, read
 from ._names import LONGEST, plain
 from ._schema import fields_by_tool
-from ._types import Field, Misfit, fit, fit_fields, hints_of, spell
+from ._types import BLANK, Field, Misfit, draft_fields, fit, fit_fields, hints_of, spell
+
+# A model may copy what a message shows, so a long call is not shown again.
+_LONGEST_DRAFT = 1000
 
 log = logging.getLogger("callfix")
 
@@ -129,18 +132,33 @@ def fix(call: Any, tools: Tools, schemas: Schemas = None) -> Checked:
         _tally.add("calls", "cut_off")
         return Checked(name, {}, function, [], cut_off(name))
     fields, extra = _fields(function, fields_by_tool(schemas).get(name))
+    given: dict[str, Any] = {}
     try:
-        args = fit_fields(_read_args(opened.args, fields, fixes), fields, "", fixes, extra)
+        given = _read_args(opened.args, fields, fixes)
+        args = fit_fields(given, fields, "", fixes, extra)
     except Misfit as misfit:
         _tally.add("calls", "cut_off" if isinstance(misfit, _Half) else "sent_back")
         lines = "\n".join(f"- {p}" for p in misfit.problems)
-        usage = f"{name}({', '.join(_usage(f) for f in fields)}{', ...' if extra else ''})"
-        problem = f"{name} was not run, because the call has a problem:\n{lines}\nCall it again as: {usage}"
+        problem = f"{name} was not run, because the call has a problem:\n{lines}\n{_again(name, given, fields, extra)}"
         return Checked(name, {}, function, [], problem)
     _tally.add("calls", *(["repaired"] if fixes else []))
     for line in fixes:
         log.info("%s: %s", name, line)
     return Checked(name, args, function, fixes, None)
+
+
+def _again(name: str, given: dict[str, Any], fields: list[Field], extra: bool) -> str:
+    """How to call the tool: the model's own arguments with the wrong parts left blank, because small models copy what they see."""
+    draft = draft_fields(given, fields, extra)
+    if any(value != BLANK for value in draft.values()):
+        try:
+            text = json.dumps(draft, ensure_ascii=False)
+        except (ValueError, TypeError, RecursionError):
+            text = ""
+        if 0 < len(text) <= _LONGEST_DRAFT:
+            blanks = f' and fill in every "{BLANK}"' if f'"{BLANK}"' in text else ""
+            return f"Call it again with arguments of this form{',' if blanks else ''}{blanks}: {text}"
+    return f"Call it again as: {usage(name, fields, extra)}"
 
 
 def cut_off(name: str) -> str:
@@ -214,6 +232,11 @@ def _positional(function: Callable[..., Any]) -> list[str]:
     except (ValueError, TypeError):
         return []
     return [p.name for p in parameters if p.kind is p.POSITIONAL_ONLY]
+
+
+def usage(name: str, fields: list[Field], extra: bool) -> str:
+    """The tool as Python would show it, such as get_weather(city: str, days: int = 3)."""
+    return f"{name}({', '.join([_usage(f) for f in fields] + ['...'] * extra)})"
 
 
 def _usage(field: Field) -> str:

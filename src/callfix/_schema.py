@@ -29,14 +29,38 @@ def fields_by_tool(schemas: Iterable[Any] | None) -> dict[str, tuple[list[Field]
             if isinstance(schema, str):
                 raise TypeError(f"schemas should be a list of the tool descriptions you send to the model, but one of them is {schema!r}")
             continue  # Ollama also takes functions, and providers have tools of their own.
-        for key in ("parameters", "input_schema", "inputSchema", "parameters_json_schema"):
-            found = _get(tool, key)
-            if hasattr(found, "model_dump"):
-                found = found.model_dump(mode="json", exclude_none=True)
-            if isinstance(found, Mapping):
-                result[name] = _fields(found, found, 0), _allows_more(found)
-                break
+        if found := _parameters(tool):
+            result[name] = _fields(found, found, 0), _allows_more(found)
     return result
+
+
+def texts_by_tool(schemas: Iterable[Any] | None) -> dict[str, str]:
+    """What each description says about its tool, and about each argument."""
+    result = {}
+    for schema in schemas or ():
+        if members := _get(schema, "function_declarations") or _get(schema, "functionDeclarations"):  # Gemini
+            result.update(texts_by_tool(members))
+            continue
+        tool = _get(schema, "function") or schema
+        name, text = _get(tool, "name"), _get(tool, "description")
+        if not isinstance(name, str):
+            continue
+        lines = [text] if isinstance(text, str) else []
+        for argument, inner in (_parameters(tool).get("properties") or {}).items():
+            if isinstance(about := _get(inner, "description"), str):
+                lines.append(f"{argument}: {about}")
+        result[name] = "\n".join(lines)
+    return result
+
+
+def _parameters(tool: Any) -> Mapping[str, Any]:
+    for key in ("parameters", "input_schema", "inputSchema", "parameters_json_schema"):
+        found = _get(tool, key)
+        if hasattr(found, "model_dump"):
+            found = found.model_dump(mode="json", exclude_none=True)
+        if isinstance(found, Mapping):
+            return found
+    return {}
 
 
 def _get(thing: Any, name: str) -> Any:

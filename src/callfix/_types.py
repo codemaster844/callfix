@@ -26,6 +26,7 @@ _NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
 _YES = {"true": True, "false": False, "yes": True, "no": False, "1": True, "0": False}
 _NOTHING = {"", "null", "none"}
 _WRAPPERS = {"arguments", "args", "parameters", "params", "input", "kwargs", "properties"}
+BLANK = "..."
 _EXAMPLES = {dt.date: "2026-12-24", dt.datetime: "2026-12-24T18:30:00", dt.time: "18:30:00"}
 _WRITTEN = {**_EXAMPLES, uuid.UUID: str(uuid.UUID(int=0)), decimal.Decimal: "12.50"}
 
@@ -151,7 +152,8 @@ def fit_fields(given: dict[str, Any], fields: list[Field], at: str, notes: list[
     for name, field in known.items():
         if name not in found:
             if field.required:
-                problems.append(f"{at}{name} is missing")
+                kind = spell(field.hint)
+                problems.append(f"{at}{name} is missing" + (f"; it should be {kind}" if kind != "Any" else ""))
             continue
         value = found[name]
         if value is None and not field.required and not _takes_none(field.hint):
@@ -167,6 +169,41 @@ def fit_fields(given: dict[str, Any], fields: list[Field], at: str, notes: list[
     if problems:
         raise Misfit(*problems)
     return result
+
+
+def draft_fields(given: dict[str, Any], fields: list[Field], extra: bool = False) -> dict[str, Any]:
+    """What the model sent, under the right names, with BLANK for each part that is missing or doesn't fit."""
+    known = {f.name: f for f in fields}
+    given = {str(n): v for n, v in given.items()}
+    given = given if extra else _unwrap(given, known, [])
+    result: dict[str, Any] = {}
+    for name, value in given.items():
+        target = name if name in known or extra else only_match(name, known)
+        if target in known:
+            if target not in result or name == target:
+                result[target] = _draft(value, known[target].hint)
+        elif extra:
+            result[name] = value
+    return result | {f.name: BLANK for f in fields if f.required and f.name not in result}
+
+
+def _draft(value: Any, hint: Any) -> Any:
+    try:
+        fit(value, hint, "", [])
+        return value
+    except Misfit:
+        hint = _bare(hint)
+    origin, args = typing.get_origin(hint), typing.get_args(hint)
+    if origin in (Union, types.UnionType):
+        drafts = [_draft(value, a) for a in args if a not in (None, type(None))]
+        return BLANK if any(draft is value for draft in drafts) else drafts[0]  # It fits two of them, or none.
+    kind = origin or hint
+    if kind in _LISTS and not (kind is tuple and args and args[-1] is not ...):
+        item = args[0] if args else Any
+        return [_draft(v, item) for v in value] if isinstance(value, list) and value else [_draft(None, item)]
+    if isinstance(kind, type) and (inside := fields_of(kind)) is not None:
+        return draft_fields(value if isinstance(value, dict) else {}, inside, isinstance(kind, Shape) and kind.extra)
+    return BLANK
 
 
 def _unwrap(given: dict[str, Any], known: dict[str, Field], notes: list[str]) -> dict[str, Any]:
