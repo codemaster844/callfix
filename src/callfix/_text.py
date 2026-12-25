@@ -41,6 +41,8 @@ def search(text: Any, tools: Tools, schemas: Schemas = None) -> list[dict[str, A
         return []
     if thinking := _THINKING.match(text):
         text = text[thinking.end() :]
+    if (made_up := text.find("<tool_response>")) > 0:  # The model went on with results of its own, and calls based on them.
+        text = text[:made_up]
     by_name, described = _by_name(tools), fields_by_tool(schemas)
     order = {name: [f.name for f in _fields(tool, described.get(name))[0]] for name, tool in by_name.items()}
     if calls := _one_by_one(text) or _glm(text, order) or _deepseek(text) or _json_after_name(text) or _gemma(text):

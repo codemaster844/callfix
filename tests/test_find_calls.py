@@ -138,3 +138,12 @@ def test_a_call_without_a_tag_in_front_of_others():
     tagged = '<tool_call>{"name": "write", "arguments": {"path": "b"}}</tool_call>'
     assert [fix(c, [write]).args["path"] for c in find_calls(plain + "\n" + tagged, [write])] == ["a", "b"]
     assert [fix(c, [write]).args["path"] for c in find_calls("For example " + plain + "\n" + tagged, [write])] == ["b"]
+
+
+def test_calls_after_a_result_that_the_model_made_up():
+    first = '<tool_call>{"name": "write", "arguments": {"path": "a"}}</tool_call>'
+    second = first.replace('"a"', '"b"')
+    text = f"{first}\n<tool_response>\nDone\n</tool_response>\n{second}"
+    assert [fix(c, [write]).args["path"] for c in find_calls(text, [write])] == ["a"]
+    plain = '{"name": "write", "arguments": {"path": "a"}}\n<tool_response>\nWritten. The file is ready.'
+    assert len(find_calls(plain, [write])) == 1
