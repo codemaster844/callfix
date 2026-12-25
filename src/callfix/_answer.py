@@ -211,4 +211,6 @@ def _with_json(function: Any) -> Any:
 
 
 def _as_dict(thing: Any) -> dict[str, Any]:
-    return dict(thing) if isinstance(thing, Mapping) else thing.model_dump(exclude_none=True)
+    if isinstance(thing, Mapping):
+        return dict(thing)
+    return thing.model_dump(exclude_none=True) if hasattr(thing, "model_dump") else dict(getattr(thing, "__dict__", {"text": thing}))

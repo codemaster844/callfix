@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -314,3 +315,14 @@ def test_a_broken_call_in_text():
     text = '<tool_call>{"name": "add", "arguments": {"a": 1, "b": ]}}</tool_call>'
     said, reply = run_tools({"message": {"role": "assistant", "content": text}, "done_reason": "stop"}, TOOLS, in_text=True)
     assert said["content"] == text and "valid JSON" in reply["content"]
+
+
+def test_an_answer_made_of_plain_objects():
+    def answer(**message):
+        usage = SimpleNamespace(completion_tokens=40)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(role="assistant", **message), finish_reason="stop")], usage=usage)
+
+    assert run_tools(answer(content="Done", tool_calls=None), TOOLS) == []
+    assert "arrived empty" in run_tools(answer(content="", tool_calls=None), TOOLS)[0]["content"]
+    call = SimpleNamespace(id="c", type="function", function=SimpleNamespace(name="add", arguments='{"a": 1, "b": 2,}'))
+    assert run_tools(answer(content=None, tool_calls=[call]), TOOLS)[1]["content"] == "3"
